@@ -48,14 +48,14 @@ jobs:
         with: {node-version: 22}
       - name: Deploy and wait for healthy edge computers
         env:
-          DOTNET_QBEE_EMAIL: ${{ secrets.ILYAAN_QBEE_EMAIL }}
-          DOTNET_QBEE_PASSWORD: ${{ secrets.ILYAAN_QBEE_PASSWORD }}
+          DOTNET_QBEE_EMAIL: ${{ secrets.QBEE_EMAIL }}
+          DOTNET_QBEE_PASSWORD: ${{ secrets.QBEE_PASSWORD }}
           DOTNET_GHCR_USERNAME: ${{ secrets.ILYAAN_GHCR_USERNAME }}
           DOTNET_GHCR_TOKEN: ${{ secrets.ILYAAN_GHCR_TOKEN }}
           GROUP: ${{ vars.DOTNET_QBEE_GROUP_ID }}
           TAG: ${{ needs.plan.outputs.tag }}
           SIMULATOR: ${{ inputs.simulator }}
-          ZEROTIER: ${{ vars.DOTNET_QBEE_ZEROTIER }}
+          ZEROTIER: ${{ vars.QBEE_ZEROTIER }}
         shell: bash
         run: |
           if [ -z "$GROUP" ]; then echo "Set DOTNET_QBEE_GROUP_ID to the dedicated .NET group." >&2; exit 1; fi

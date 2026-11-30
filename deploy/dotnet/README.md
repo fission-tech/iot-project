@@ -26,11 +26,11 @@ Use letters, digits, `_` and `-` for IDs. The application imposes no password le
 
 ## GitHub configuration
 
-The workflows use separate .NET names so existing Node-RED variables do not accidentally target its group.
+The workflows share company qbee credentials and the ZeroTier flag with Node-RED, while the separate .NET group variable keeps deployment targets independent.
 
 - Repository variable: `DOTNET_QBEE_GROUP_ID` = the dedicated .NET group's ID. Leave it unset until the VM and parameters are ready; CI can still build/test/publish, and deployment is skipped.
-- Optional repository variable: `DOTNET_QBEE_ZEROTIER` = `true` publishes each device's registry and broker on its ZeroTier IP as well (see "ZeroTier access" below). Leave it unset to keep everything on loopback.
-- Repository secrets: `ILYAAN_QBEE_EMAIL`, `ILYAAN_QBEE_PASSWORD`, `ILYAAN_GHCR_USERNAME`, `ILYAAN_GHCR_TOKEN`. The workflow maps these existing credentials to the deployment script's `DOTNET_` environment variables; no duplicate secrets are needed. The qbee account must have access to the dedicated .NET group, and the GHCR token owner must be able to read the .NET packages.
+- Optional repository variable: `QBEE_ZEROTIER` = `true` publishes each device's registry and broker on its ZeroTier IP as well (see "ZeroTier access" below). Leave it unset to keep everything on loopback.
+- Repository secrets: `QBEE_EMAIL`, `QBEE_PASSWORD`, `ILYAAN_GHCR_USERNAME`, `ILYAAN_GHCR_TOKEN`. The workflow maps the shared company qbee credentials and existing GHCR credentials to the deployment script's `DOTNET_` environment variables; no duplicate secrets are needed. The qbee account must have access to the dedicated .NET group, and the GHCR token owner must be able to read the .NET packages.
 - The GHCR token is a classic PAT with `read:packages`, belonging to a user who can read the private .NET packages. Authorize organization SSO if required. It is used by the edge computer to pull images. Publishing uses the workflow's `GITHUB_TOKEN` with `packages:write`.
 - Organization policy must allow this repository to create packages. If a package with one of these names already exists, its administrator must grant this repository Write access under **Manage Actions access**. Adding a PAT alone does not change package permissions.
 
@@ -58,14 +58,14 @@ The page provides device/interface/broker configuration and basic device polling
 
 ### ZeroTier access (staging)
 
-With `DOTNET_QBEE_ZEROTIER=true`, the registry and the broker are also published on the device's ZeroTier IP, so members of the ZeroTier network use them with no tunnel:
+With `QBEE_ZEROTIER=true`, the registry and the broker are also published on the device's ZeroTier IP, so members of the ZeroTier network use them with no tunnel:
 
 - Registry: `http://<ZEROTIER_IP>:<DOTNET_API_PORT>/register`, with the `admin` login.
 - Broker (MQTTX): `mqtts://<ZEROTIER_IP>:<DOTNET_MQTT_PORT>`, user `viewer` with `DOTNET_MQTT_VIEWER_PASSWORD`. Turn **SSL Secure off**: the broker certificate names `mosquitto`, `localhost` and `127.0.0.1`, not the ZeroTier IP, so hostname verification would fail. The connection is still encrypted, and ZeroTier itself is encrypted and limited to authorized members.
 
 1. Install ZeroTier on the VM and join the network. The Node-RED `nodered/deploy/vm/setup-device.sh` does this with `ZEROTIER_NETWORK=<id>`, and also sets `net.ipv4.ip_nonlocal_bind=1` so Docker can publish on the ZeroTier IP even if ZeroTier connects after Docker at boot. Set that sysctl yourself on VMs prepared another way, or the stack can fail to start after a reboot.
 2. Authorize the VM in ZeroTier Central and set its address as the device parameter `ZEROTIER_IP`. A wrong address is not reported: the port is bound to an address the VM doesn't have and is simply unreachable.
-3. Set the repository variable `DOTNET_QBEE_ZEROTIER` to `true` and deploy.
+3. Set the repository variable `QBEE_ZEROTIER` to `true` and deploy.
 
 The broker refuses anonymous clients. `gateway` may publish and subscribe under `spBv1.0/`, and `viewer` may only read it. The gateway sends its login only to its own broker (the seed `Mqtt__Host`/`Mqtt__Port`), never to a broker that registry settings point elsewhere.
 
