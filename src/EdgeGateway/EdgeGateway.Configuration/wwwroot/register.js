@@ -29,18 +29,33 @@ $('edit-form').onsubmit = async event => {
 };
 async function mutate(action) { try { await action(); await refresh(); } catch (error) { notice(error.message); } }
 async function remove(path, name) { if (confirm(`Delete ${name}?`)) await mutate(() => api(path, 'DELETE')); }
-function row(parent, cells) { const tr = node('tr'); for (const value of cells) { const td = node('td'); td.append(value instanceof Node ? value : node('span', String(value))); tr.append(td); } parent.append(tr); }
+function row(parent, cells) { const tr = node('tr'); for (const value of cells) { const td = node('td'); td.append(value instanceof Node ? value : node('span', String(value))); tr.append(td); } parent.append(tr); return tr; }
 function actions(...items) { const el = node('div', undefined, 'actions'); el.append(...items); return el; }
+function ago(value) { const at = Date.parse(value); return Number.isFinite(at) ? `${Math.max(0, Math.round((Date.now() - at) / 1000))} s ago` : 'never'; }
 function showDevices() {
   const body = $('devices'); body.replaceChildren(); $('empty-devices').hidden = devices.length > 0;
+  $('device-count').textContent = devices.length;
   for (const device of devices) {
     const connection = interfaces.find(i => i.id === device.interfaceId);
     const status = runtime?.devices.find(d => d.deviceId === device.id);
+    const state = !device.enabled ? 'Disabled' : status?.state || 'Status unavailable';
+    const badge = node('span', state, 'badge');
+    if (['polling', 'failing', 'offline'].includes(state)) badge.classList.add(state);
     const details = node('div'); details.append(node('strong', device.id), node('div', device.description || '', 'muted'));
     row(body, [details, connection ? `${connection.settings.host || connection.settings.portName}:${connection.settings.port || ''} (${connection.id})` : device.interfaceId,
-      `${device.unitId} / ${device.pollIntervalSeconds}s`, device.metrics.length,
-      !device.enabled ? 'Disabled' : status?.state || 'Status unavailable',
-      actions(button('Edit', () => editDevice(device)), button(device.enabled ? 'Disable' : 'Enable', () => mutate(() => api('/devices/' + encodeURIComponent(device.id), 'PUT', { ...device, metrics: device.metrics.map(metricPayload), enabled: !device.enabled }))), button('Delete', () => remove('/devices/' + encodeURIComponent(device.id), device.id)))]);
+      device.unitId, `${device.pollIntervalSeconds} s`, device.metrics.length, badge,
+      actions(button('Edit', () => editDevice(device)), button(device.enabled ? 'Disable' : 'Enable', () => mutate(() => api('/devices/' + encodeURIComponent(device.id), 'PUT', { ...device, metrics: device.metrics.map(metricPayload), enabled: !device.enabled }))), button('Delete', () => remove('/devices/' + encodeURIComponent(device.id), device.id)))]).className = 'device-row';
+    const diagnostics = node('div');
+    if (!device.enabled) diagnostics.append(node('div', 'Not polled (disabled).'));
+    else if (!status) diagnostics.append(node('div', 'No fresh polling details available.'));
+    else {
+      diagnostics.append(node('div', `${status.endpoint || device.interfaceId} · last reading #${status.lastSeq || '—'} · polled ${ago(status.lastPollAt)} · last good ${ago(status.lastSuccessAt)}` +
+        (status.failures ? ` · ${status.failures} failed poll(s) in a row` : '')));
+      if (status.lastError) diagnostics.append(node('div', status.lastError, 'error'));
+      const raw = (status.lastRaw || []).filter(frame => frame.values?.length).map(frame => `${frame.register} ${frame.start}..${frame.start + frame.values.length - 1}: ${frame.values.join(' ')}`).join(' · ');
+      diagnostics.append(node('div', `frames: ${status.frames?.join(', ') || '—'}${raw ? ' · last raw: ' + raw : ''}`, 'readings'));
+    }
+    const detailRow = row(body, [diagnostics]); detailRow.className = 'device-diagnostics'; detailRow.firstElementChild.colSpan = 7;
   }
 }
 // GET also exposes computed metric properties. Send only writable contract fields back to the strict API.

@@ -77,17 +77,69 @@ test('registry page creates and edits records without losing metric identity', {
     await page.getByLabel('Keep alive (seconds)', { exact: true }).fill('45');
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await page.locator('#editor').waitFor({ state: 'hidden' }); assert.equal((await read('/brokers/local')).keepAliveSeconds, 45);
-    fs.writeFileSync(statusPath, JSON.stringify({ updatedAt: new Date(), gatewayId: 'ui-edge-01', devices: [{ deviceId: 'ui-meter-01', state: 'polling' }] }));
+    const diagnostics = page.locator('#devices .device-diagnostics');
+    const deviceStatus = { deviceId: 'ui-meter-01', state: 'polling', endpoint: '192.168.10.51:1502 unit 1',
+      frames: ['holding 0+1'], lastSeq: 42, failures: 0, lastPollAt: new Date().toISOString(),
+      lastSuccessAt: new Date().toISOString(), lastError: null, lastRaw: [{ register: 'holding', start: 0, values: [257] }] };
+    const writeStatus = (device = deviceStatus, gatewayId = 'ui-edge-01', updatedAt = new Date()) =>
+      fs.writeFileSync(statusPath, JSON.stringify({ updatedAt, gatewayId, upstream: 'must not expose gateway internals',
+        devices: [{ ...device, lastValues: { internal: 'not needed by registry' } }] }));
+    writeStatus();
     await row.getByText('polling', { exact: true }).waitFor();
+    assert.equal(await row.locator('.badge.polling').count(), 1);
+    assert.equal(await page.locator('#device-count').textContent(), '1');
+    assert.equal(await page.getByRole('columnheader', { name: 'Unit ID', exact: true }).count(), 1);
+    assert.equal(await page.getByRole('columnheader', { name: 'Poll interval', exact: true }).count(), 1);
+    assert.match(await diagnostics.textContent(), /last reading #42.*polled \d+ s ago.*last good \d+ s ago/);
+    assert.match(await diagnostics.textContent(), /frames: holding 0\+1.*last raw: holding 0\.\.0: 257/);
     assert.equal(await page.getByRole('heading', { name: 'Gateway status' }).count(), 0);
-    assert.deepEqual(await read('/device-status'), { gatewayId: 'ui-edge-01', devices: [{ deviceId: 'ui-meter-01', state: 'polling' }] });
+    assert.deepEqual(await read('/device-status'), { gatewayId: 'ui-edge-01', devices: [deviceStatus] });
     await page.screenshot({ path: path.join(logs, 'registry-desktop.png'), fullPage: true });
+    const error = 'Connection timed out <img src=x onerror=alert(1)>';
+    writeStatus({ ...deviceStatus, state: 'offline', failures: 3, lastError: error });
+    await row.getByText('offline', { exact: true }).waitFor();
+    assert.equal(await row.locator('.badge.offline').count(), 1);
+    assert.match(await diagnostics.textContent(), /3 failed poll\(s\) in a row/);
+    assert.equal(await diagnostics.locator('.error').textContent(), error);
+    assert.equal(await diagnostics.locator('img').count(), 0, 'errors must be plain text');
+    await row.getByRole('button', { name: 'Disable', exact: true }).click();
+    await row.getByText('Disabled', { exact: true }).waitFor();
+    assert.equal(await diagnostics.textContent(), 'Not polled (disabled).');
+    await row.getByRole('button', { name: 'Enable', exact: true }).click();
+    await row.getByText('offline', { exact: true }).waitFor();
+    await page.screenshot({ path: path.join(logs, 'registry-offline.png'), fullPage: true });
+    for (const state of ['connecting', 'failing']) {
+      writeStatus({ deviceId: 'ui-meter-01', state });
+      await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+      await row.getByText(state, { exact: true }).waitFor();
+      assert.match(await diagnostics.textContent(), /last good never/);
+      assert.match(await diagnostics.textContent(), /frames: —/);
+    }
+    writeStatus({ ...deviceStatus, lastRaw: [] });
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await row.getByText('polling', { exact: true }).waitFor();
+    assert.doesNotMatch(await diagnostics.textContent(), /last raw:/);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: path.join(logs, 'registry-mobile.png'), fullPage: true });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'table must scroll within the page');
     fs.writeFileSync(statusPath, JSON.stringify({ updatedAt: new Date(Date.now() - 20000), gatewayId: 'ui-edge-01' }));
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
     await row.getByText('Status unavailable', { exact: true }).waitFor();
+    assert.doesNotMatch(await diagnostics.textContent(), /last reading|last raw|Connection timed out/);
+    writeStatus(deviceStatus, 'wrong-gateway');
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    assert.deepEqual(await read('/device-status'), { gatewayId: 'ui-edge-01', devices: [] });
+    await row.getByText('Status unavailable', { exact: true }).waitFor();
+    fs.unlinkSync(statusPath);
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await row.getByText('Status unavailable', { exact: true }).waitFor();
+    page.once('dialog', dialog => dialog.accept());
+    await row.getByRole('button', { name: 'Delete', exact: true }).click();
+    await page.getByText('No devices registered. Add an interface, then add a device.').waitFor();
+    assert.equal(await page.locator('#device-count').textContent(), '0');
+    assert.equal(await diagnostics.count(), 0);
     assert.deepEqual(errors, []);
-    console.log('PASS: TCP interface create/shared edit/cancel, locked RTU, device CRUD, metric identity, broker edit, safe text and fresh/stale status.');
+    console.log('PASS: Registry CRUD, polling diagnostics, badges, safe errors, mobile layout and fresh/stale/missing/wrong-gateway status.');
   } finally {
     if (browser) await browser.close();
     if (app.exitCode === null) { const ended = new Promise(resolve => app.once('exit', resolve)); app.kill(); await ended; }

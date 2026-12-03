@@ -65,10 +65,11 @@ app.MapGet("/device-status", () =>
         (!value.TryGetProperty("gatewayId", out var id) || id.GetString() != gatewayId)) status = null;
     var devices = status is { } fresh && fresh.TryGetProperty("devices", out var rows)
         && rows.ValueKind == System.Text.Json.JsonValueKind.Array
-        ? rows.EnumerateArray().Select(row => new
-        {
-            deviceId = row.GetProperty("deviceId").GetString(), state = row.GetProperty("state").GetString()
-        }).ToArray() : [];
+        ? rows.EnumerateArray().Where(row => row.ValueKind == System.Text.Json.JsonValueKind.Object)
+            .Select(row => row.EnumerateObject().Where(field => field.Name is
+                "deviceId" or "state" or "endpoint" or "frames" or "lastSeq" or "failures" or
+                "lastPollAt" or "lastSuccessAt" or "lastError" or "lastRaw")
+                .ToDictionary(field => field.Name, field => field.Value)).ToArray() : [];
     return Results.Ok(new { gatewayId, devices });
 });
 app.MapGet("/broker-certificate", () =>
