@@ -65,6 +65,16 @@ public sealed class HistorianService(HistorianSettings settings, HistoryStore st
                     await client.ConnectAsync(Options(certificate), cancellationToken);
                     await client.SubscribeAsync(new MqttClientFactory().CreateSubscribeOptionsBuilder()
                         .WithTopicFilter(settings.Historian.Topic, MqttQualityOfServiceLevel.AtLeastOnce).Build(), cancellationToken);
+                    if (settings.Historian.RebirthTopic is { Length: > 0 } topic)
+                    {
+                        var command = new Org.Eclipse.Tahu.Protobuf.Payload { Timestamp = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() };
+                        command.Metrics.Add(new Org.Eclipse.Tahu.Protobuf.Payload.Types.Metric
+                        {
+                            Name = "Node Control/Rebirth", Datatype = (uint)Org.Eclipse.Tahu.Protobuf.DataType.Boolean, BooleanValue = true
+                        });
+                        await client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic(topic).WithPayload(command.ToByteArray())
+                            .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce).Build(), cancellationToken);
+                    }
                     log.LogInformation("Connected to {Host}:{Port}, storing {Topic}.", settings.Mqtt.Host, settings.Mqtt.Port, settings.Historian.Topic);
                     delay = TimeSpan.FromSeconds(settings.Mqtt.RetryDelaySeconds);
                     var ended = await Task.WhenAny(disconnected.Task, writeFailed.Task, Task.Delay(Timeout.Infinite, cancellationToken));
@@ -122,6 +132,8 @@ public sealed class HistorianService(HistorianSettings settings, HistoryStore st
             // Persistent session: the broker queues QoS 1 messages for this client while it is offline.
             .WithCleanSession(false)
             .WithKeepAlivePeriod(TimeSpan.FromSeconds(settings.Mqtt.KeepAliveSeconds));
+        if (settings.Mqtt.Username.Length > 0)
+            builder.WithCredentials(settings.Mqtt.Username, settings.Mqtt.Password);
         if (certificate is not null)
         {
             var tls = new MqttClientTlsOptionsBuilder().WithTrustChain(new X509Certificate2Collection(certificate));
