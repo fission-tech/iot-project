@@ -2,6 +2,8 @@
 
 Requires .NET 8 SDK and Docker Desktop (Mosquitto, TimescaleDB and Grafana run as containers). MQTTX or MQTT Explorer to watch the broker.
 
+For the fully simulated AI workflow, start the [diagnostics lab](docs/simulated-diagnostics.md) with `./scripts/Start-DiagnosticsLab.ps1`. It includes seeded fault histories, equipment manuals, a local model and saved conversations. Its standalone mode runs without Docker.
+
 ```text
 EdgeGateway.Configuration (device registry, REST :5300)
         │ device list (fetched every 10 s, cached locally)

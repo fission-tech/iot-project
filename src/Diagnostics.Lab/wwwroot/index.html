@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skid diagnostics</title><link rel="stylesheet" href="lab.css"></head>
+<body><aside><header><span class="mark" aria-hidden="true">∿</span><span>Diagnostics lab</span></header>
+<button id="new">+ New conversation</button><h2>Conversations</h2><nav id="threads"></nav></aside>
+<main><div class="overline">OPERATIONS / SIMULATION</div><h1>Skid diagnostics</h1>
+<div class="controls"><label>Simulation run<select id="run"></select></label><label>Through minute<input type="number" id="minute" min="0" max="79" value="44"></label><button id="apply">Open investigation</button></div>
+<details id="evidence"><summary>Diagnostic report</summary><div id="report"></div></details>
+<details><summary>Reference manuals</summary><ul><li><a href="/manuals/PU-40" target="_blank">PU-40 · Circulation pump</a></li><li><a href="/manuals/FL-20" target="_blank">FL-20 · Inlet screen</a></li><li><a href="/manuals/FT-12" target="_blank">FT-12 · Flow transmitter</a></li><li><a href="/manuals/GW-10" target="_blank">GW-10 · Acquisition and transport</a></li></ul></details>
+<section id="messages" aria-live="polite"></section><div id="suggest"><button>What changed from baseline?</button><button>How likely is a pump stop?</button><button>Explain the filter manual.</button></div>
+<form><label for="text">Ask about the system</label><textarea id="text" maxlength="2000" rows="3" placeholder="Compare flow and pressure and cite the relevant manual." required></textarea>
+<div class="actions"><label><input type="checkbox" id="live"> Include live .NET demo</label><button id="send">Send</button></div></form><p id="status" role="status"></p>
+</main><script src="lab.js"></script></body></html>
