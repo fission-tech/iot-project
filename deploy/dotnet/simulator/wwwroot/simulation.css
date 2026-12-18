@@ -1,0 +1,7 @@
+body{font:16px system-ui;background:#f3f6fa;color:#143047;max-width:1200px;margin:40px auto;padding:0 20px}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(400px,1fr));gap:20px}
+article{background:white;border:1px solid #d9e2ec;border-radius:12px;padding:24px}h1,h2{margin-top:0}
+form{display:flex;flex-wrap:wrap;gap:12px}label{display:grid;gap:5px;font-size:14px}
+input,select,button{font:inherit;padding:8px;border:1px solid #b7c8d8;border-radius:5px}
+input[type=number]{width:90px}button{cursor:pointer;background:#edf4ff}table{width:100%;border-collapse:collapse;margin:20px 0}
+td,th{text-align:left;padding:7px;border-bottom:1px solid #e4e9ee}small{color:#516777}#status{color:#a43b18}

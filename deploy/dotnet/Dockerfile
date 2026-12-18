@@ -45,7 +45,7 @@ RUN apk add --no-cache openssl
 COPY deploy/dotnet/certificates.sh /certificates.sh
 ENTRYPOINT ["sh", "/certificates.sh"]
 
-FROM mcr.microsoft.com/dotnet/runtime:8.0 AS simulator
+FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS simulator
 WORKDIR /app
 COPY --from=build /publish/simulator/ ./
 USER app

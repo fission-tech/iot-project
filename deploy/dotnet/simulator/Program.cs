@@ -10,19 +10,22 @@ using var stop = new CancellationTokenSource();
 using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context => { context.Cancel = true; stop.Cancel(); });
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
 using var server = new ModbusTcpServer();
-server.AddUnit(1); server.AddUnit(2);
-server.Start(new IPEndPoint(IPAddress.Any, 1502));
+bool lab = Environment.GetEnvironmentVariable("LAB_SIMULATION") == "true";
+if (lab) { await LabServer.Run(args); return; }
 using var http = new HttpClient { BaseAddress = new Uri(Environment.GetEnvironmentVariable("CONFIGURATION_URL") ?? "http://configuration:5300"), Timeout = TimeSpan.FromSeconds(10) };
 http.DefaultRequestHeaders.Authorization = new("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("admin:" + Environment.GetEnvironmentVariable("MANAGEMENT_PASSWORD"))));
 var gatewayId = Environment.GetEnvironmentVariable("GATEWAY_ID") ?? "dotnet-staging-01";
 DeviceRegistration.ValidateId(gatewayId, "Gateway ID");
-var connection = new ModbusInterface("staging-simulator", "ModbusTcp", JsonSerializer.SerializeToElement(new { host = "modbus-sim", port = 1502 }));
+var connection = new ModbusInterface("staging-simulator", "ModbusTcp",
+    JsonSerializer.SerializeToElement(new { host = "modbus-sim", port = 1502 }));
 var samples = new[] {
     new DeviceRegistration(gatewayId + "-pump", connection.Id, true, 1, 2, null, "Staging pump",
         [new("Temperature", "holding", 0, 0.1, "°C"), new("Pressure", "input", 0, 0.1, "bar"), new("Running", "coil", 0, 1, "", "bool")]),
     new DeviceRegistration(gatewayId + "-tank", connection.Id, true, 2, 2, null, "Staging tank",
         [new("Level", "holding", 0, 0.1, "%"), new("Alarm", "discrete", 0, 1, "", "bool")])
 };
+foreach (var device in samples) server.AddUnit(device.UnitId);
+server.Start(new IPEndPoint(IPAddress.Any, 1502));
 while (!stop.IsCancellationRequested)
 {
     try
@@ -42,7 +45,7 @@ while (!stop.IsCancellationRequested)
     catch (Exception error) when (error is HttpRequestException || error is OperationCanceledException && !stop.IsCancellationRequested)
     { Console.WriteLine("Simulator registration retry: " + error.Message); await Task.Delay(2000, stop.Token); }
 }
-Console.WriteLine("Modbus simulator listening on 1502 (units 1 and 2).");
+Console.WriteLine($"Modbus simulator listening on 1502 ({samples.Length} devices).");
 try
 {
     var tick = 0;

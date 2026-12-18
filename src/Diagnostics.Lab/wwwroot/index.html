@@ -4,10 +4,22 @@
 <body><aside><header><span class="mark" aria-hidden="true">∿</span><span>Diagnostics lab</span></header>
 <button id="new">+ New conversation</button><h2>Conversations</h2><nav id="threads"></nav></aside>
 <main><div class="overline">OPERATIONS / SIMULATION</div><h1>Skid diagnostics</h1>
+<details id="local" hidden open><summary>Local simulator · latest readings (UTC)</summary><div id="readings"></div></details>
+<div id="simulation-links" hidden><a href="http://127.0.0.1:15320">Simulation controls</a>
+<h2>Data explorer</h2><div class="actions">
+<label>Device <select id="data-device"></select></label><label>Metric <select id="data-metric"></select></label>
+<label>Source <select id="data-origin"><option value="mqtt">Live MQTT history</option><option value="seed">Seed history</option></select></label>
+<label>Compare devices <select id="data-peers" multiple size="3"></select></label>
+<label>From (local time) <input id="data-from" type="datetime-local" step="1"></label>
+<label>To (local time) <input id="data-to" type="datetime-local" step="1"></label>
+</div><p>Results use UTC. Select at least two compatible devices for comparison.</p>
+<div id="data-actions" class="actions"><button data-query="devices">Inventory</button><button data-query="status">Status</button>
+<button data-query="latest">Latest</button><button data-query="history">History</button><button data-query="summary">Summary</button><button data-query="compare">Compare</button></div>
+<pre id="data-results" role="status"></pre></div>
 <div class="controls"><label>Simulation run<select id="run"></select></label><label>Through minute<input type="number" id="minute" min="0" max="79" value="44"></label><button id="apply">Open investigation</button></div>
 <details id="evidence"><summary>Diagnostic report</summary><div id="report"></div></details>
 <details><summary>Reference manuals</summary><ul><li><a href="/manuals/PU-40" target="_blank">PU-40 · Circulation pump</a></li><li><a href="/manuals/FL-20" target="_blank">FL-20 · Inlet screen</a></li><li><a href="/manuals/FT-12" target="_blank">FT-12 · Flow transmitter</a></li><li><a href="/manuals/GW-10" target="_blank">GW-10 · Acquisition and transport</a></li></ul></details>
 <section id="messages" aria-live="polite"></section><div id="suggest"><button>What changed from baseline?</button><button>How likely is a pump stop?</button><button>Explain the filter manual.</button></div>
 <form><label for="text">Ask about the system</label><textarea id="text" maxlength="2000" rows="3" placeholder="Compare flow and pressure and cite the relevant manual." required></textarea>
 <div class="actions"><label><input type="checkbox" id="live"> Include live .NET demo</label><button id="send">Send</button></div></form><p id="status" role="status"></p>
-</main><script src="lab.js"></script></body></html>
+</main><script src="data.js"></script><script src="lab.js"></script></body></html>

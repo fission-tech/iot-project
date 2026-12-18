@@ -1,0 +1,84 @@
+# Overlay for compose.yaml. Start only lab-simulator and lab-gateway (and their dependencies).
+x-build: &build
+  context: .
+  dockerfile: deploy/dotnet/Dockerfile
+
+services:
+  lab-certs:
+    build: {<<: *build, target: certs}
+    volumes: [lab-private:/private, lab-public:/public]
+
+  lab-broker:
+    image: eclipse-mosquitto:2.1.2-alpine
+    ports: ["127.0.0.1:18884:8883"]
+    depends_on:
+      lab-certs: {condition: service_completed_successfully}
+    networks:
+      lab: {aliases: [mosquitto]}
+    volumes:
+      - ./broker/mosquitto-docker.conf:/mosquitto/config/mosquitto.conf:ro
+      - lab-private:/mosquitto/certs:ro
+
+  lab-registry:
+    build: {<<: *build, target: configuration}
+    networks: [lab]
+    ports: ["127.0.0.1:15300:5300"]
+    environment:
+      Configuration__Url: http://0.0.0.0:5300
+      Configuration__DatabasePath: /state/configuration.db
+      Gateway__Id: lab-gw
+      GatewayStatus__Path: /gateway/status.json
+      SeedBroker__Host: mosquitto
+    volumes: [lab-registry:/state, lab-gateway:/gateway:ro]
+
+  lab-simulator:
+    build: {<<: *build, target: simulator}
+    networks: [lab]
+    ports: ["127.0.0.1:15320:8080"]
+    volumes: ["./state/assistant/simulator:/state"]
+    depends_on:
+      lab-registry: {condition: service_healthy}
+    environment:
+      CONFIGURATION_URL: http://lab-registry:5300
+      LAB_SIMULATION: "true"
+      LAB_STATE: /state
+
+  lab-gateway:
+    build: {<<: *build, target: gateway}
+    networks: [lab]
+    depends_on:
+      lab-registry: {condition: service_healthy}
+      lab-historian: {condition: service_started}
+    environment:
+      Mqtt__Host: mosquitto
+      Mqtt__ClientId: lab-gw
+      Mqtt__BrokerCertificatePath: /certs/broker.crt
+      Mqtt__StateDirectory: /state/mqtt
+      Sparkplug__GroupId: lab
+      Sparkplug__EdgeNodeId: lab-gw
+      Daq__ConfigUrl: http://lab-registry:5300
+      Daq__StateDirectory: /state/daq
+    volumes: [lab-gateway:/state, lab-public:/certs:ro]
+
+  lab-historian:
+    build: {context: ., dockerfile: src/EdgeGateway/EdgeGateway.Historian/Dockerfile}
+    networks: [lab, default]
+    depends_on:
+      timescaledb: {condition: service_healthy}
+      lab-broker: {condition: service_started}
+    environment:
+      Historian__ConnectionString: "Host=timescaledb;Database=${HISTORY_DB:-history};Username=${HISTORY_DB_USER:-historian};Password=${HISTORY_DB_PASSWORD}"
+      Historian__Topic: spBv1.0/lab/#
+      Historian__RebirthTopic: spBv1.0/lab/NCMD/lab-gw
+      Mqtt__Host: lab-broker
+      Mqtt__TlsServerName: localhost
+      Mqtt__BrokerCertificatePath: /certs/broker.crt
+    volumes: [lab-public:/certs:ro]
+
+networks:
+  lab: {}
+volumes:
+  lab-private:
+  lab-public:
+  lab-registry:
+  lab-gateway:

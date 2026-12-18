@@ -1,0 +1,85 @@
+// Read-only checks against the running local assistant, including Data Explorer.
+const assert=require('node:assert/strict');
+const {chromium}=require('playwright');
+const {spawn}=require('node:child_process');
+const {once}=require('node:events');
+const {createServer}=require('node:http');
+const {mkdtemp,rm}=require('node:fs/promises');
+const {tmpdir}=require('node:os');
+const path=require('node:path');
+const base='http://127.0.0.1:5400/api';
+async function get(op,params={}){
+ const r=await fetch(base+'/data/'+op+'?'+new URLSearchParams(params));
+ const text=await r.text();
+ return {status:r.status,data:text?JSON.parse(text):null};
+}
+(async()=>{
+ const inventory=await get('devices');
+ assert.equal(inventory.status,200);assert.equal(inventory.data.devices.length,4);
+ assert.ok(inventory.data.devices.flatMap(d=>d.metrics).every(m=>m.type&&m.id&&Number.isFinite(m.scale)));
+ const status=await get('status');assert.equal(status.data.registeredCount,4);
+ const latest=await get('latest');assert.equal(latest.data.readings.length,25);
+ assert.equal((await get('latest',{device:'Pump-01',metric:'Temperature'})).data.readings.length,1);
+ const seed=await(await fetch(base+'/local-history?device=Pump-01&origin=seed')).json();
+ const times=seed.map(r=>Date.parse(r.time));
+ const params={device:'Pump-01',metric:'Temperature',origin:'seed',
+  from:new Date(Math.min(...times)).toISOString(),to:new Date(Math.max(...times)+10000).toISOString()};
+ const values=seed.filter(r=>r.metric==='Temperature'&&r.quality==='good'&&Number.isFinite(r.value)).map(r=>r.value);
+ const summary=await get('summary',params);
+ assert.equal(summary.status,200);assert.equal(summary.data.validSamples,values.length);
+ assert.ok(Math.abs(summary.data.average-values.reduce((a,b)=>a+b,0)/values.length)<1e-8);
+ const limited=await get('history',{...params,limit:3});
+ assert.equal(limited.data.observations.length,3);assert.equal(limited.data.truncated,true);
+ assert.ok((await get('compare',{...params,devices:'Pump-01,Pump-02'})).data.results.length===2);
+ const cases=[
+ ['history',{...params,limit:501},400],['history',{...params,limit:0},400],
+ ['history',{...params,limit:'oops'},400],['summary',{...params,metric:"' OR 1=1 --"},404],
+ ['summary',{...params,device:'unknown'},404],['summary',{...params,origin:'all'},400],
+ ['summary',{...params,from:'2020-01-01T00:00:00'},400],
+ ['summary',{...params,from:params.to,to:params.from},400],
+ ['summary',{...params,to:'2099-01-01T00:00:00Z'},400],
+ ['summary',{...params,from:'2020-01-01T00:00:00Z',to:'2020-03-01T00:00:00Z'},400],
+ ['compare',{...params,devices:'Pump-01,Pump-01'},400],
+ ['latest',{metric:'Temperature'},400],['latest',{origin:'seed'},400],
+ ['devices',{node:'other/gateway'},404],['unknown',{},404]];
+ for(const [op,p,code]of cases)assert.equal((await get(op,p)).status,code,op+' '+JSON.stringify(p));
+ assert.equal((await fetch(base+'/data/status',{method:'POST'})).status,405);
+ const browser=await chromium.launch({channel:'chrome',headless:true});
+ try{
+  const page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.goto('http://127.0.0.1:5400');
+  await page.waitForFunction(()=>document.querySelector('#data-device').options.length===4);
+  await page.selectOption('#data-device','Pump-01');
+  await page.selectOption('#data-origin','seed');
+  await page.waitForFunction(()=>new Date(document.querySelector('#data-from').value).getTime()<Date.now()-3600000);
+  await page.click('[data-query=summary]');
+  await page.waitForFunction(()=>document.querySelector('#data-results').innerText.includes('"validSamples"'));
+  const shown=JSON.parse(await page.innerText('#data-results'));assert.equal(shown.validSamples,values.length);
+  await page.selectOption('#data-peers',['Pump-01','Pump-02']);
+  await page.click('[data-query=compare]');
+  await page.waitForFunction(()=>document.querySelector('#data-results').innerText.includes('"highestAverageDevices"'));
+  assert.equal(JSON.parse(await page.innerText('#data-results')).results.length,2);
+  assert.deepEqual(errors,[]);
+ }finally{await browser.close()}
+ const state=await mkdtemp(path.join(tmpdir(),'m2-unavailable-'));
+ const probe=createServer();await new Promise(r=>probe.listen(0,'127.0.0.1',r));
+ const url='http://127.0.0.1:'+probe.address().port;await new Promise(r=>probe.close(r));
+ const child=spawn('dotnet',[path.resolve('src/Diagnostics.Lab/bin/Debug/net8.0/Diagnostics.Lab.dll'),
+  '--Lab:State',state,'--Lab:LocalTelemetry','true','--Lab:Url',url,
+  '--Lab:Historian','Host=127.0.0.1;Port=1;Database=unavailable;Timeout=1'],{stdio:'ignore'});
+ try{
+  let ready=false;
+  for(let i=0;i<60;i++){
+   try{if((await fetch(url+'/api/data/devices')).status===200){ready=true;break}}catch{}
+   await new Promise(r=>setTimeout(r,100));
+  }
+  assert.ok(ready,'Inventory should work with database unavailable');
+  const failed=await fetch(url+'/api/data/latest');assert.equal(failed.status,503);
+  assert.deepEqual(await failed.json(),{error:'Registry or Historian unavailable. Data availability could not be verified.'});
+ }finally{
+  if(child.exitCode===null){const exit=once(child,'exit');child.kill();await exit;}
+  assert.ok(path.resolve(state).startsWith(path.join(path.resolve(tmpdir()),'m2-unavailable-')));
+  await rm(state,{recursive:true,force:true});
+ }
+ console.log('PASS M2 live APIs, seed arithmetic, limits/errors, GET-only methods, browser summary/comparison and dependency failure.');
+})().catch(e=>{console.error(e);process.exitCode=1});

@@ -1,12 +1,14 @@
 # Windows x64. First launch downloads the pinned CPU runtime and local model to the ignored state folder.
-param([ValidateRange(1,96)][int]$ReplayRun)
+param([ValidateRange(1,96)][int]$ReplayRun, [switch]$LocalTelemetry)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $runtime = Join-Path $repo 'state/assistant/runtime'
 New-Item -ItemType Directory -Force -Path $runtime | Out-Null
-try { $existingRuns = Invoke-RestMethod 'http://127.0.0.1:5400/api/runs' -TimeoutSec 2 } catch { $existingRuns = @() }
+if ($LocalTelemetry -and $ReplayRun) { throw 'Choose either local telemetry or a replay.' }
+try { $existingRuns = Invoke-RestMethod 'http://127.0.0.1:5400/api/runs' -TimeoutSec 2 } catch { $existingRuns = $null }
+if ($null -ne $existingRuns -and $existingRuns.Count -eq 0) { throw 'Local telemetry is already running at http://127.0.0.1:5400' }
 if ($existingRuns.Count -eq 96 -and $existingRuns[0].asset -like 'SK-*') {
-    if ($PSBoundParameters.ContainsKey('ReplayRun')) { throw 'Stop the running diagnostics lab before starting a different Modbus replay.' }
+    if ($LocalTelemetry -or $PSBoundParameters.ContainsKey('ReplayRun')) { throw 'Stop the running diagnostics lab before changing telemetry or replay settings.' }
     Write-Host 'Diagnostics lab is running at http://127.0.0.1:5400'
     return
 }
@@ -29,7 +31,13 @@ function Get-VerifiedFile($Path, $Url, $Digest) {
 $server = Join-Path $runtime 'llama/llama-server.exe'
 $weights = Join-Path $runtime 'local.gguf'
 $ownedServer = $null
+$previousHistorian = $env:Lab__Historian
 try {
+    if ($LocalTelemetry) {
+        $compose = @('compose','-f',"$repo/compose.yaml",'-f',"$repo/compose.lab.yaml")
+        & docker @compose up -d --build --wait lab-simulator lab-gateway
+        if ($LASTEXITCODE) { throw 'Local telemetry startup failed. Check Docker Desktop and .env.' }
+    }
     $ready = $false
     try { $ready = (Invoke-RestMethod 'http://127.0.0.1:11439/health' -TimeoutSec 2).status -eq 'ok' } catch {}
     if (!$ready) {
@@ -40,6 +48,7 @@ try {
         $ownedServer = Start-Process -FilePath $server -WindowStyle Hidden -PassThru -ArgumentList @(
             '-m', ('"' + $weights + '"'), '--alias','lab-model','--host','127.0.0.1','--port','11439',
             '-c','8192','-t','6','--parallel','1'
+            '--jinja'
         ) -RedirectStandardError (Join-Path $runtime 'model.err') -RedirectStandardOutput (Join-Path $runtime 'model.out')
         for ($attempt=0; $attempt -lt 90; $attempt++) {
             if ($ownedServer.HasExited) { throw "Model server exited. See $runtime/model.err" }
@@ -50,10 +59,21 @@ try {
         if (!$ready) { throw 'Timed out loading the local model.' }
     }
     $labArgs = @('--Lab:State', (Join-Path $repo 'state/assistant/data'))
+    if ($LocalTelemetry) {
+        # Reuse the existing SELECT-only login. Never pass the password on the command line.
+        $db = (& docker @compose config --format json | ConvertFrom-Json).services.timescaledb
+        if (!$db.environment.GRAFANA_DB_PASSWORD) { throw 'Missing local database reader password.' }
+        $password = $db.environment.GRAFANA_DB_PASSWORD.Replace("'", "''")
+        $name = $db.environment.POSTGRES_DB.Replace("'", "''")
+        $env:Lab__Historian = "Host=127.0.0.1;Port=$($db.ports[0].published);Database='$name';Username=grafana_reader;Password='$password';Timeout=3"
+        $labArgs += @('--Lab:LocalTelemetry','true','--Lab:Url','http://127.0.0.1:5400','--Lab:ModelUrl','http://127.0.0.1:11439')
+        $labArgs += @('--Lab:McpServerPath',"$repo/src/IoT.McpServer/bin/Debug/net8.0/IoT.McpServer.dll")
+    }
     if ($PSBoundParameters.ContainsKey('ReplayRun')) { $labArgs += @('--Lab:ReplayRun', $ReplayRun.ToString()) }
     Write-Host 'Diagnostics lab opens at http://127.0.0.1:5400'
     & dotnet run --project (Join-Path $repo 'src/Diagnostics.Lab') -- @labArgs
     if ($LASTEXITCODE -ne 0) { throw "Diagnostics lab exited with code $LASTEXITCODE" }
 } finally {
+    $env:Lab__Historian = $previousHistorian
     if ($ownedServer -and !$ownedServer.HasExited) { Stop-Process -Id $ownedServer.Id }
 }

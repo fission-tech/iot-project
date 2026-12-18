@@ -1,9 +1,10 @@
 using System.Text.Json;
+using System.Net.Http.Json;
 using Npgsql;
 
 namespace Diagnostics.Lab;
 
-static class LiveContext
+static class ReplayContext
 {
     public static async Task<object> Read(HttpClient demo, string? historian, CancellationToken ct)
     {

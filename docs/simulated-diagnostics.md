@@ -2,7 +2,23 @@
 
 The lab is a standalone .NET 8 web application for investigating a fictional circulation skid. It runs on the same machine as the operator. SQLite stores replayable observations, evaluation labels and saved conversations. No physical devices or external model accounts are required.
 
-## Start a conversation
+## Local telemetry mode
+
+[Milestone 3](ai-assistant.md) connects local chat to read-only MCP tools for inventory, status, current readings, history, summaries and comparisons.
+
+See [local simulation](local-simulation.md) for editable controls, scenarios, the register map and the minimal history generator.
+
+From the repository root on Windows, start Docker Desktop and run `./scripts/Start-DiagnosticsLab.ps1 -LocalTelemetry`. Use the root Compose `.env` settings (see `.env.example`). The existing TimescaleDB volume must have matching credentials. First use requires downloads for Docker builds and the local model.
+
+Open [the assistant](http://127.0.0.1:5400) or [the local registry](http://127.0.0.1:15300/register). Two pumps, a motor and a tank update every 10 seconds. The gateway publishes to a private local broker and the Historian writes to TimescaleDB. Grafana stays off. The assistant uses the existing SELECT-only database login and registry units. It shows the latest retained observation per metric for `lab/lab-gw`, labelled stale after 30 seconds. Check generated answers against this panel. Local conversations use `state/assistant/data/local-chats.db`. The [Data Explorer](telemetry-queries.md) supports bounded history, summaries and comparisons.
+
+Stop the launcher with Ctrl+C. To stop data collection too, run the following command. It leaves the shared database running.
+
+```powershell
+docker compose -f compose.yaml -f compose.lab.yaml stop lab-gateway lab-simulator lab-historian lab-registry lab-broker
+```
+
+## Start a replay conversation
 
 On Windows x64 run `./scripts/Start-DiagnosticsLab.ps1` and open [the lab](http://127.0.0.1:5400). The first launch downloads a pinned llama.cpp CPU runtime and approximately 1.12 GB of Apache-2.0 Qwen2.5-1.5B-Instruct weights, verifies their SHA-256 hashes and keeps them under `state/assistant/runtime`. Subsequent launches can run offline. The launcher uses `state/assistant/data/lab.db`. The model runs on loopback port 11439. Inference uses local CPU and RAM. [Model card and license](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF) · [Runtime](https://github.com/ggml-org/llama.cpp)
 

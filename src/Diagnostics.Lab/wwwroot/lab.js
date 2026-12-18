@@ -13,12 +13,18 @@ function element(type, text, cls) {
   if (cls) node.className = cls;
   return node;
 }
-function renderTurn(turn) {
+function renderTurn(turn,tools) {
   const box = element('article','','assistant'===turn.role?'reply':'question');
   box.append(element('span',turn.role==='user'?'You':'Assistant','role'),element('p',turn.content,'body'));
+  if(tools?.length) {
+    const details=element('details','');
+    details.append(element('summary','Tools used ('+tools.length+')'),element('pre',JSON.stringify(tools,null,2)));
+    box.append(details);
+  }
   el('messages').append(box);
 }
 async function report() {
+  if(!el('local').hidden) return;
   const r = await api('report/'+el('run').value+'/'+el('minute').value);
   const content = el('report');
   content.replaceChildren(element('p',r.asset+' · '+r.startUtc+' · '+r.availableSamples+'/'+r.expectedSamples+' samples received'));
@@ -39,12 +45,12 @@ async function list() {
   }
 }
 async function openThread(id) {
-  const {chat,messages} = await api('chats/'+id);
+  const {chat,messages,evidence=[]} = await api('chats/'+id);
   active=id;
   el('run').value=chat.run;
   el('minute').value=chat.minute;
   el('messages').replaceChildren();
-  messages.forEach(renderTurn);
+  messages.forEach((turn,i)=>renderTurn(turn,evidence.find(e=>e.turnIndex===i)?.tools));
   el('suggest').hidden=messages.length>0;
   await report();
   await list();
@@ -84,8 +90,35 @@ document.querySelector('form').onsubmit=e=>{
     await openThread(active);
   });
 };
+async function refreshLocal() {
+  const output=el('readings');
+  try {
+    const rows=await api('local-readings');
+    output.replaceChildren();
+    if(!rows.length) output.textContent='Waiting for local readings…';
+    for(const id of new Set(rows.map(r=>r.device))) {
+      const samples=rows.filter(r=>r.device===id);
+      output.append(element('strong',id),element('pre',samples.map(r=>
+        (r.time?r.time.slice(0,19).replace('T',' '):'No observation')+'   '+r.metric+'  '+(r.value ?? '—')+' '+r.unit+'  '+r.quality+(r.stale?' · stale':'')
+      ).join('\n')));
+    }
+  } catch(error) { output.textContent=error.message; }
+  setTimeout(refreshLocal,10000);
+}
 task(async()=>{
-  for(const run of await api('runs')) el('run').add(new Option('Run '+run.id+' · '+run.asset,run.id));
+  const runs=await api('runs');
+  if(!runs.length) {
+    document.title=document.querySelector('h1').textContent='Local IoT assistant';
+    document.querySelectorAll('.controls,details:not(#local)').forEach(x=>x.style.display='none');
+    el('live').parentElement.hidden=true;
+    el('text').placeholder='Ask about devices, readings or historical summaries';
+    el('suggest').replaceChildren(...['Which devices are reporting?', 'What is Pump-01’s temperature?', 'Compare pump loads.'].map(q=>element('button',q)));
+    el('local').hidden=false;
+    el('simulation-links').hidden=false;
+    await startDataExplorer();
+    refreshLocal();
+  }
+  for(const run of runs) el('run').add(new Option('Run '+run.id+' · '+run.asset,run.id));
   el('run').value='65';
   const chats=await api('chats');
   if(chats.length) await openThread(chats[0].id); else await draft();

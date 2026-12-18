@@ -1,6 +1,7 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using IoT.Data;
 
 namespace Diagnostics.Lab;
 
@@ -46,7 +47,7 @@ sealed class Assistant(LabStore store, Diagnostics diagnostics, ManualIndex manu
                     runsWithMissingSamples=g.Count(e=>e.Samples.Length<chat.Minute+1) }).ToArray();
         }
         var evidence = new { report=diagnostics.Report(current,chat.Minute), timeline, comparisons, fleet,
-            manuals=passages, liveSnapshot=live ? await LiveContext.Read(demo,historian,ct) : null };
+            manuals=passages, liveSnapshot=live ? await ReplayContext.Read(demo,historian,ct) : null };
         var messages = new List<Turn> { new("system",Instructions) };
         foreach (var turn in previous.TakeLast(6)) messages.Add(new(turn.Role,turn.Content[..Math.Min(650,turn.Content.Length)]));
         messages.Add(new("user","Evidence for this question:\n"+JsonSerializer.Serialize(evidence,Json)+"\n\nQuestion: "+question));

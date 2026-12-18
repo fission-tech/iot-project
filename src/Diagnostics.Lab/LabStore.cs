@@ -34,6 +34,7 @@ sealed class LabStore(string path)
             CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY, title TEXT, run INTEGER, minute INTEGER);
             CREATE TABLE IF NOT EXISTS turns(id INTEGER PRIMARY KEY, chat TEXT, role TEXT, content TEXT);
             CREATE INDEX IF NOT EXISTS turns_chat ON turns(chat,id);
+            CREATE TABLE IF NOT EXISTS agent_turns(chat TEXT, turn_index INTEGER, reply_json TEXT, PRIMARY KEY(chat,turn_index));
             """);
         schema.ExecuteNonQuery();
         using var version = Command(db, "SELECT version || '/' || seed FROM dataset");
@@ -111,7 +112,27 @@ sealed class LabStore(string path)
         return list;
     }
 
-    public bool Append(string id, int expectedCount, string question, string answer)
+    public AgentReply[] Evidence(string id)
+    {
+        using var db=Open();
+        using var cmd=Command(db,"SELECT reply_json FROM agent_turns WHERE chat=$p0 ORDER BY turn_index DESC LIMIT 2",id);
+        using var rows=cmd.ExecuteReader();
+        var replies=new List<AgentReply>();
+        while(rows.Read()) replies.Add(System.Text.Json.JsonSerializer.Deserialize<AgentReply>(rows.GetString(0))!);
+        replies.Reverse();
+        return replies.ToArray();
+    }
+    public object[] ToolDetails(string id)
+    {
+        using var db=Open();
+        using var cmd=Command(db,"SELECT turn_index,reply_json FROM agent_turns WHERE chat=$p0 ORDER BY turn_index",id);
+        using var rows=cmd.ExecuteReader();
+        var result=new List<object>();
+        while(rows.Read()) result.Add(new {turnIndex=rows.GetInt32(0),tools=System.Text.Json.JsonSerializer.Deserialize<AgentReply>(rows.GetString(1))!.Tools});
+        return result.ToArray();
+    }
+
+    public bool Append(string id, int expectedCount, string question, string answer,AgentReply? evidence=null)
     {
         using var db = Open();
         using var tx = db.BeginTransaction();
@@ -119,6 +140,10 @@ sealed class LabStore(string path)
         if (Convert.ToInt32(count.ExecuteScalar()) != expectedCount) return false;
         using var add = Command(db,"INSERT INTO turns(chat,role,content) VALUES($p0,'user',$p1),($p0,'assistant',$p2)", id,question,answer);
         add.ExecuteNonQuery();
+        if(evidence is not null) {
+            using var save=Command(db,"INSERT INTO agent_turns VALUES($p0,$p1,$p2)",id,expectedCount+1,System.Text.Json.JsonSerializer.Serialize(evidence));
+            save.ExecuteNonQuery();
+        }
         if (expectedCount == 0)
         {
             using var title = Command(db, "UPDATE chats SET title=$p1 WHERE id=$p0", id,question[..Math.Min(question.Length,64)]);

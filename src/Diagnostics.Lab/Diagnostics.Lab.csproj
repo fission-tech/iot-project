@@ -5,6 +5,11 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../IoT.Data/IoT.Data.csproj" />
+    <ProjectReference Include="../IoT.McpServer/IoT.McpServer.csproj" ReferenceOutputAssembly="false" />
+    <PackageReference Include="ModelContextProtocol.Core" Version="1.0.0" />
+    <ProjectReference Include="../IoT.Contracts/IoT.Contracts.csproj" />
+    <Compile Include="../../deploy/dotnet/simulator/LabFleet.cs" Link="Simulation/LabFleet.cs" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.31" />
     <PackageReference Include="Npgsql" Version="8.0.7" />
     <PackageReference Include="FluentModbus" Version="5.3.2" />
