@@ -7,7 +7,8 @@ const {createServer}=require('node:http');
 const {mkdtemp,rm}=require('node:fs/promises');
 const {tmpdir}=require('node:os');
 const path=require('node:path');
-const base='http://127.0.0.1:5400/api';
+const assistantUrl=process.env.IOT_ASSISTANT_URL || 'http://127.0.0.1:5400';
+const base=assistantUrl+'/api';
 async function get(op,params={}){
  const r=await fetch(base+'/data/'+op+'?'+new URLSearchParams(params));
  const text=await r.text();
@@ -20,11 +21,13 @@ async function get(op,params={}){
  const status=await get('status');assert.equal(status.data.registeredCount,4);
  const latest=await get('latest');assert.equal(latest.data.readings.length,25);
  assert.equal((await get('latest',{device:'Pump-01',metric:'Temperature'})).data.readings.length,1);
- const seed=await(await fetch(base+'/local-history?device=Pump-01&origin=seed')).json();
- const times=seed.map(r=>Date.parse(r.time));
+ const seedWindow=await get('seed-window',{device:'Pump-01',metric:'Temperature'});
+ assert.ok(seedWindow.data.window);
  const params={device:'Pump-01',metric:'Temperature',origin:'seed',
-  from:new Date(Math.min(...times)).toISOString(),to:new Date(Math.max(...times)+10000).toISOString()};
- const values=seed.filter(r=>r.metric==='Temperature'&&r.quality==='good'&&Number.isFinite(r.value)).map(r=>r.value);
+  from:seedWindow.data.window.fromUtc,to:seedWindow.data.window.toUtc};
+ const seed=await get('history',params);
+ assert.equal(seed.data.observations.length,55);
+ const values=seed.data.observations.filter(r=>r.quality==='good'&&Number.isFinite(r.value)).map(r=>r.value);
  const summary=await get('summary',params);
  assert.equal(summary.status,200);assert.equal(summary.data.validSamples,values.length);
  assert.ok(Math.abs(summary.data.average-values.reduce((a,b)=>a+b,0)/values.length)<1e-8);
@@ -47,7 +50,7 @@ async function get(op,params={}){
  const browser=await chromium.launch({channel:'chrome',headless:true});
  try{
   const page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
-  await page.goto('http://127.0.0.1:5400');
+  await page.goto(assistantUrl);
   await page.waitForFunction(()=>document.querySelector('#data-device').options.length===4);
   await page.selectOption('#data-device','Pump-01');
   await page.selectOption('#data-origin','seed');
@@ -64,8 +67,8 @@ async function get(op,params={}){
  const state=await mkdtemp(path.join(tmpdir(),'m2-unavailable-'));
  const probe=createServer();await new Promise(r=>probe.listen(0,'127.0.0.1',r));
  const url='http://127.0.0.1:'+probe.address().port;await new Promise(r=>probe.close(r));
- const child=spawn('dotnet',[path.resolve('src/Diagnostics.Lab/bin/Debug/net8.0/Diagnostics.Lab.dll'),
-  '--Lab:State',state,'--Lab:LocalTelemetry','true','--Lab:Url',url,
+ const child=spawn('dotnet',[process.env.IOT_ASSISTANT_DLL || path.resolve('src/Diagnostics.Lab/bin/Debug/net8.0/Diagnostics.Lab.dll'),
+  '--Lab:State',state,'--Lab:LocalTelemetry','true','--Lab:Url',url,'--Lab:ModelProvider','local','--Lab:PumpMonitor','false',
   '--Lab:Historian','Host=127.0.0.1;Port=1;Database=unavailable;Timeout=1'],{stdio:'ignore'});
  try{
   let ready=false;

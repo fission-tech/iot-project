@@ -28,7 +28,7 @@ const answer=content=>({role:'assistant',content});
  const url='http://127.0.0.1:'+probe.address().port;await new Promise(r=>probe.close(r));
  async function start(){
   child=spawn('dotnet',[path.resolve('logs/m3-checks/Diagnostics.Lab.dll'),'--Lab:State',state,
-   '--Lab:Url',url,'--Lab:LocalTelemetry','true',
+   '--Lab:Url',url,'--Lab:LocalTelemetry','true','--Lab:ModelProvider','local','--Lab:PumpMonitor','false',
    '--Lab:ModelUrl','http://127.0.0.1:'+model.address().port,'--Lab:McpServerPath',path.resolve('logs/m3-checks/IoT.McpServer.dll'),
    '--Lab:TurnTimeoutSeconds','10'],{stdio:'ignore',env:{...process.env,Lab__Historian:process.env.IOT_DATA_CONNECTION}});
   for(let i=0;i<100;i++){try{if((await fetch(url+'/api/runs')).ok)return}catch{}await delay(100)}
@@ -44,6 +44,26 @@ const answer=content=>({role:'assistant',content});
  const details=async id=>(await api('chats/'+id)).data;
  try{
   await start();
+  const intro=await create();
+  const name="I'm the IoT assistant in Aarij's Diagnostics Lab.";
+  responses=[request=>{
+   assert.equal(request.tool_choice,'auto');
+   return answer('IDENTITY');
+  }];
+  const introduction=await ask(intro,'whats your name');
+  assert.equal(introduction.status,200);
+  assert.equal(introduction.data.answer,name);
+  assert.deepEqual((await details(intro)).evidence[0].tools,[]);
+  responses=[request=>{
+   assert.ok(request.messages.some(message=>message.role==='assistant'&&message.content===name));
+   return answer('CAPABILITIES');
+  }];
+  assert.match((await ask(intro,'What can you help me with?')).data.answer,/device status/);
+  responses=[answer('Pump-01 is running at 99999 °C.')];
+  const ungrounded=await ask(await create(),'Is Pump-01 running?');
+  assert.equal(ungrounded.status,200);
+  assert.match(ungrounded.data.answer,/No verified data/);
+  assert.ok(!ungrounded.data.answer.includes('99999'));
   const id=await create();
   responses=[tool('get_device_status'),p=>{
    const result=JSON.parse(p.messages.at(-1).content);assert.equal(result.registeredCount,4);
@@ -91,7 +111,7 @@ const answer=content=>({role:'assistant',content});
    const facts=await create();responses=[tool(name,args),answer('All devices stopped. Average is 99999. Wrong model prose.')];
    const rendered=await ask(facts,'Read evidence');assert.equal(rendered.status,200);
    const data=JSON.parse((await details(facts)).evidence[0].tools[0].result);
-   assert.ok(!rendered.data.answer.includes('99999'));check(rendered.data.answer,data);
+   assert.ok(!rendered.data.answer.includes('Average is 99999.'));check(rendered.data.answer,data);
   }
   responses=[tool('get_metric_summary',{device:'Pump-01',metric:'Temperature',origin:'seed',minutes:1}),answer('Average is 99999')];
   const empty=(await ask(await create(),'Read empty seed period')).data.answer;

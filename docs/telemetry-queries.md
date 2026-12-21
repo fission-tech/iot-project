@@ -19,7 +19,7 @@ Comparisons use one metric, source and time window with matching units and numer
 
 ## APIs
 
-The base URL is `http://127.0.0.1:5400/api/data`.
+The base URL is `http://127.0.0.1:5400/api/data`. Data Explorer uses `GET /api/data/seed-window?device=Pump-01&metric=Temperature` to get the time bounds for a metric's seed data. Its `window` field is null when the metric has no seed observations.
 
 | GET route | Parameters | Result |
 | --- | --- | --- |

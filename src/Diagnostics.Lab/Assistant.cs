@@ -1,12 +1,10 @@
-using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using IoT.Data;
 
 namespace Diagnostics.Lab;
 
-sealed class Assistant(LabStore store, Diagnostics diagnostics, ManualIndex manuals, HttpClient model,
-    string modelName, HttpClient demo, string? historian)
+sealed class Assistant(LabStore store, Diagnostics diagnostics, ManualIndex manuals, ChatModel model,
+    HttpClient demo, string? historian)
 {
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     const string Instructions = """
@@ -89,11 +87,8 @@ sealed class Assistant(LabStore store, Diagnostics diagnostics, ManualIndex manu
 
     async Task<string> Complete(List<Turn> messages,CancellationToken ct)
     {
-        using var res = await model.PostAsJsonAsync("v1/chat/completions",new { model=modelName,messages,
-            temperature=0.15,max_tokens=420,stream=false },ct);
-        res.EnsureSuccessStatusCode();
-        var json = await res.Content.ReadFromJsonAsync<JsonElement>(ct);
-        var answer = json.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString();
+        var message = await model.Complete(messages,0.15,420,ct);
+        var answer = message.TryGetProperty("content",out var content) ? content.GetString() : null;
         if (string.IsNullOrWhiteSpace(answer)) throw new InvalidDataException("The model returned an empty answer.");
         return answer;
     }

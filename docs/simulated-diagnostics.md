@@ -8,7 +8,7 @@ The lab is a standalone .NET 8 web application for investigating a fictional cir
 
 See [local simulation](local-simulation.md) for editable controls, scenarios, the register map and the minimal history generator.
 
-From the repository root on Windows, start Docker Desktop and run `./scripts/Start-DiagnosticsLab.ps1 -LocalTelemetry`. Use the root Compose `.env` settings (see `.env.example`). The existing TimescaleDB volume must have matching credentials. First use requires downloads for Docker builds and the local model.
+From the repository root on Windows, set `GROQ_API_KEY`, start Docker Desktop and run `./scripts/Start-DiagnosticsLab.ps1 -LocalTelemetry`. Use the root Compose `.env` settings (see `.env.example`). The existing TimescaleDB volume must have matching credentials. To download and use the local model, add `-ModelProvider local`.
 
 Open [the assistant](http://127.0.0.1:5400) or [the local registry](http://127.0.0.1:15300/register). Two pumps, a motor and a tank update every 10 seconds. The gateway publishes to a private local broker and the Historian writes to TimescaleDB. Grafana stays off. The assistant uses the existing SELECT-only database login and registry units. It shows the latest retained observation per metric for `lab/lab-gw`, labelled stale after 30 seconds. Check generated answers against this panel. Local conversations use `state/assistant/data/local-chats.db`. The [Data Explorer](telemetry-queries.md) supports bounded history, summaries and comparisons.
 
@@ -20,13 +20,13 @@ docker compose -f compose.yaml -f compose.lab.yaml stop lab-gateway lab-simulato
 
 ## Start a replay conversation
 
-On Windows x64 run `./scripts/Start-DiagnosticsLab.ps1` and open [the lab](http://127.0.0.1:5400). The first launch downloads a pinned llama.cpp CPU runtime and approximately 1.12 GB of Apache-2.0 Qwen2.5-1.5B-Instruct weights, verifies their SHA-256 hashes and keeps them under `state/assistant/runtime`. Subsequent launches can run offline. The launcher uses `state/assistant/data/lab.db`. The model runs on loopback port 11439. Inference uses local CPU and RAM. [Model card and license](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF) · [Runtime](https://github.com/ggml-org/llama.cpp)
+On Windows x64 run `./scripts/Start-DiagnosticsLab.ps1` with `GROQ_API_KEY` to open [the lab](http://127.0.0.1:5400). For an offline model, add `-ModelProvider local`. The first local launch downloads a pinned llama.cpp CPU runtime and approximately 1.12 GB of Qwen2.5-1.5B-Instruct weights, verifies their SHA-256 hashes and keeps them under `state/assistant/runtime`. The local model listens on port 11439. [Model card and license](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF) · [Runtime](https://github.com/ggml-org/llama.cpp)
 
 Select a run and a cutoff, then ask a question. Each conversation keeps its original run and cutoff. Changing either opens a fresh investigation. The sidebar restores the full saved transcript. The model receives the latest six shortened turns, the selected report, relevant manual passages and a sample of the timeline. It can request one extra bounded history or manual lookup. Explicit requests such as “Compare run 65 with run 62”, “What happened at minute 32?” and “Summarize the fleet” retrieve extra context. The report expands to show exact measurements and reference runs. Direct forecast queries return the calculated horizon and counts verbatim.
 
 Use run 65 at minute 44 to ask “What explains the flow loss? What evidence would distinguish a temporary restriction?” Compare run 66 at minute 44 with a new conversation at minute 79. Ask why the earlier observer could not tell whether the samples would arrive. These examples assume the default seed.
 
-Other operating systems can run a local OpenAI-compatible model server, set `Lab__ModelUrl` to its base URL and `Lab__Model` to its model ID, then run `dotnet run --project src/Diagnostics.Lab`. This invocation defaults its data directory to the project's `state/diagnostics`. To share a database between launch methods, set `Lab__State` to its directory. To generate another corpus, use a fresh state directory and set `Lab__Seed`.
+Other operating systems can run a local OpenAI-compatible model server, set `Lab__ModelProvider=local`, `Lab__ModelUrl` to its base URL and `Lab__Model` to its model ID, then run `dotnet run --project src/Diagnostics.Lab`. This invocation defaults its data directory to the project's `state/diagnostics`. To share a database between launch methods, set `Lab__State` to its directory. To generate another corpus, use a fresh state directory and set `Lab__Seed`.
 
 ## What the seed represents
 

@@ -83,7 +83,7 @@ document.querySelector('form').onsubmit=e=>{
   if(!text) return;
   task(async()=>{
     if(!active) active=(await api('chats',{run:Number(el('run').value),minute:Number(el('minute').value)})).id;
-    el('status').textContent='Reading the evidence and generating a local response…';
+    el('status').textContent='Reading the evidence and generating a response…';
     await api('chats/'+active+'/messages',{text,live:el('live').checked});
     el('text').value='';
     el('status').textContent='';
@@ -93,7 +93,7 @@ document.querySelector('form').onsubmit=e=>{
 async function refreshLocal() {
   const output=el('readings');
   try {
-    const rows=await api('local-readings');
+    const {readings:rows}=await api('data/latest');
     output.replaceChildren();
     if(!rows.length) output.textContent='Waiting for local readings…';
     for(const id of new Set(rows.map(r=>r.device))) {
@@ -115,6 +115,7 @@ task(async()=>{
     el('suggest').replaceChildren(...['Which devices are reporting?', 'What is Pump-01’s temperature?', 'Compare pump loads.'].map(q=>element('button',q)));
     el('local').hidden=false;
     el('simulation-links').hidden=false;
+    startDeviceIncidents();
     await startDataExplorer();
     refreshLocal();
   }

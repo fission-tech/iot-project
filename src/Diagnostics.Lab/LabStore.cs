@@ -4,7 +4,7 @@ namespace Diagnostics.Lab;
 
 record ThreadInfo(string Id, string Title, int Run, int Minute);
 record Turn(string Role, string Content);
-sealed class LabStore(string path)
+sealed partial class LabStore(string path)
 {
     SqliteConnection Open()
     {

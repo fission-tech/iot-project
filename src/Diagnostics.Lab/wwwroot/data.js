@@ -21,15 +21,18 @@ async function startDataExplorer(){
    const option=new Option(d.id,d.id);option.selected=true;field('peers').add(option);
   }
  }
- field('metric').onchange=peers;
+ field('metric').onchange=async()=>{peers();if(field('origin').value==='seed')await sourceWindow()};
  function recent(){field('to').value=localInput(Date.now());field('from').value=localInput(Date.now()-600000)}
+ let windowRequest=0;
  async function sourceWindow(){
+  const request=++windowRequest;
   if(field('origin').value==='mqtt'){recent();return}
   try{
-   const rows=await get('/api/local-history?'+new URLSearchParams({device:field('device').value,origin:'seed'}));
-   if(!rows.length){output.textContent='No seed history for this device.';return}
-   const times=rows.map(r=>Date.parse(r.time));field('from').value=localInput(Math.min(...times));field('to').value=localInput(Math.max(...times)+10000);
-  }catch(e){output.textContent=e.message}
+   const {window}=await get('/api/data/seed-window?'+new URLSearchParams({device:field('device').value,metric:field('metric').value}));
+   if(request!==windowRequest)return;
+   if(!window){field('from').value='';field('to').value='';output.textContent='No seed history for this metric.';return}
+   field('from').value=localInput(window.fromUtc);field('to').value=localInput(window.toUtc);
+  }catch(e){if(request===windowRequest)output.textContent=e.message}
  }
  field('device').onchange=async()=>{metrics();await sourceWindow()};
  field('origin').onchange=sourceWindow;

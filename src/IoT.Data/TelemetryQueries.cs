@@ -18,6 +18,7 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
     }
     public record Window(DateTime FromUtc,DateTime ToUtc,string Origin);
     public record Observation(DateTime Time,DateTime? ReceivedAt,double? Value,string Quality);
+    public record DeviceObservation(DateTime Time,Dictionary<string,double?> Values);
     public record Series(string Node,string Device,string MetricId,string Metric,string Unit,Window Window,
         Observation[] Observations,bool Truncated);
     public record Summary(string Node,string Device,string MetricId,string Metric,string Unit,Window Window,
@@ -32,7 +33,7 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
     record PollSnapshot(string? GatewayId,Polling[] Devices);
     public async Task<object> Status(CancellationToken ct)
     {
-        var readings=await LiveContext.Local(registry,database,ct);
+        var readings=await Latest(null,null,ct);
         var now=DateTime.UtcNow;
         Polling[] polling=[];
         try {
@@ -81,8 +82,8 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
         Device? selected=device is null ? null : FindDevice(inventory,device);
         Metric? definition=metric is null ? null : selected is null ?
             throw new ArgumentException("Select a device when selecting a metric.") : FindMetric(selected,metric);
-        return (await LiveContext.Local(registry,database,ct)).Where(r=>
-            (selected is null || r.Device==selected.Id) && (definition is null || r.Metric==definition.Name)).ToArray();
+        if(selected is null) return await LiveContext.Latest(inventory,database,ct);
+        return await LiveContext.Latest([definition is null ? selected : selected with { Metrics=[definition] }],database,ct);
     }
 
     static NpgsqlCommand Command(NpgsqlConnection db,string sql,Device device,Metric metric,Window window)
@@ -96,21 +97,79 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
         cmd.Parameters.AddWithValue(window.ToUtc);
         return cmd;
     }
-    const string Source="""
+    const string MetricSource="""
         FROM readings r JOIN metric_catalog c USING(node,device,metric)
         WHERE r.node=$1 AND r.device=$2 AND c.registry_id=$3 AND r.origin=$4
-          AND r.time >= $5 AND r.time < $6
         """;
+    const string Source=MetricSource+" AND r.time >= $5 AND r.time < $6";
 
-    public async Task<Series> History(string device,string metric,Window window,int limit,CancellationToken ct)
+    public async Task<Window?> SeedWindow(string device,string metric,CancellationToken ct)
+    {
+        var d=FindDevice(await Inventory(ct),device);
+        var m=FindMetric(d,metric);
+        await using var db=new NpgsqlConnection(database);
+        await db.OpenAsync(ct);
+        await using var cmd=new NpgsqlCommand("SELECT min(r.time),max(r.time) "+MetricSource+" AND r.time < now()",db) {CommandTimeout=5};
+        cmd.Parameters.AddWithValue(Node);
+        cmd.Parameters.AddWithValue(d.Id);
+        cmd.Parameters.AddWithValue(m.Id);
+        cmd.Parameters.AddWithValue("seed");
+        await using var row=await cmd.ExecuteReaderAsync(ct);
+        if(!await row.ReadAsync(ct) || row.IsDBNull(0)) return null;
+        var end=row.GetDateTime(1).AddSeconds(Math.Max(1,d.PollIntervalSeconds));
+        var now=DateTime.UtcNow;
+        return new Window(row.GetDateTime(0),end>now ? now : end,"seed");
+    }
+
+    public async Task<DeviceObservation[]> RecentDevice(Device device,IReadOnlyDictionary<string,string> signals,
+        int count,DateTime now,CancellationToken ct)
+    {
+        var metrics=signals.Select(signal=>(Definition:FindMetric(device,signal.Key),Unit:signal.Value)).ToArray();
+        if(!device.Enabled || metrics.Any(m=>m.Unit=="boolean" ? m.Definition.Register is not ("coil" or "discrete")
+            : m.Definition.Unit!=m.Unit)) return [];
+        await using var db=new NpgsqlConnection(database);
+        await db.OpenAsync(ct);
+        await using var cmd=new NpgsqlCommand("""
+            SELECT time,registry_id,value FROM (
+                SELECT r.time,c.registry_id,
+                  CASE WHEN r.quality='good' AND NOT r.historical THEN r.value END AS value,
+                  dense_rank() OVER (ORDER BY r.time DESC) AS recency
+                FROM readings r JOIN metric_catalog c USING(node,device,metric)
+                WHERE r.node=$1 AND r.device=$2 AND r.origin='mqtt'
+                  AND r.time BETWEEN $3 AND $4 AND c.registry_id=ANY($5)
+            ) observations WHERE recency<=$6 ORDER BY time
+            """,db) {CommandTimeout=5};
+        cmd.Parameters.AddWithValue(Node);
+        cmd.Parameters.AddWithValue(device.Id);
+        cmd.Parameters.AddWithValue(now.AddSeconds(-(count+2)*Math.Max(1,device.PollIntervalSeconds)));
+        cmd.Parameters.AddWithValue(now);
+        cmd.Parameters.AddWithValue(metrics.Select(m=>m.Definition.Id).ToArray());
+        cmd.Parameters.AddWithValue(count);
+        var names=metrics.ToDictionary(m=>m.Definition.Id,m=>m.Definition.Name);
+        await using var rows=await cmd.ExecuteReaderAsync(ct);
+        var observations=new List<DeviceObservation>(count);
+        while(await rows.ReadAsync(ct))
+        {
+            var time=rows.GetDateTime(0);
+            if(observations.Count==0 || observations[^1].Time!=time)
+                observations.Add(new(time,new Dictionary<string,double?>()));
+            observations[^1].Values.Add(names[rows.GetString(1)],
+                !rows.IsDBNull(2) && double.IsFinite(rows.GetDouble(2)) ? rows.GetDouble(2) : null);
+        }
+        return observations.ToArray();
+    }
+
+    public async Task<Series> History(string device,string metric,Window window,int limit,CancellationToken ct,DateTime? receivedBy=null)
     {
         if(limit is <1 or >500) throw new ArgumentException("Limit must be 1–500.");
         var d=FindDevice(await Inventory(ct),device);
         var m=FindMetric(d,metric);
         await using var db=new NpgsqlConnection(database);
         await db.OpenAsync(ct);
-        await using var cmd=Command(db,"SELECT r.time,r.received_at,r.value,r.quality "+Source+" ORDER BY r.time LIMIT $7",d,m,window);
+        var availability=receivedBy.HasValue ? " AND r.received_at <= $8" : "";
+        await using var cmd=Command(db,"SELECT r.time,r.received_at,r.value,r.quality "+Source+availability+" ORDER BY r.time LIMIT $7",d,m,window);
         cmd.Parameters.AddWithValue(limit+1);
+        if(receivedBy is { } cutoff)cmd.Parameters.AddWithValue(cutoff);
         using var rows=await cmd.ExecuteReaderAsync(ct);
         var observations=new List<Observation>();
         while(await rows.ReadAsync(ct))
@@ -120,6 +179,28 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
                 rows.IsDBNull(2) || nonFinite ? null : rows.GetDouble(2),nonFinite?"invalid":rows.GetString(3)));
         }
         return new(Node,d.Id,m.Id,m.Name,m.Unit,window,observations.Take(limit).ToArray(),observations.Count>limit);
+    }
+
+    public record LifecycleEvent(DateTime Time,string Device,string Kind);
+
+    public async Task<LifecycleEvent[]> DeviceLifecycle(string device,DateTime from,DateTime through,CancellationToken ct)
+    {
+        await using var db=new NpgsqlConnection(database);
+        await db.OpenAsync(ct);
+        await using var cmd=new NpgsqlCommand("""
+            SELECT time,device,kind FROM device_events
+            WHERE node=$1 AND time BETWEEN $2 AND $3
+              AND (device=$4 OR (device='' AND kind IN ('NBIRTH','NDEATH')))
+            ORDER BY time DESC,event_order DESC LIMIT 12
+            """,db) {CommandTimeout=5};
+        cmd.Parameters.AddWithValue(Node);
+        cmd.Parameters.AddWithValue(from);
+        cmd.Parameters.AddWithValue(through);
+        cmd.Parameters.AddWithValue(device);
+        await using var rows=await cmd.ExecuteReaderAsync(ct);
+        var events=new List<LifecycleEvent>();
+        while(await rows.ReadAsync(ct)) events.Add(new(rows.GetDateTime(0),rows.GetString(1),rows.GetString(2)));
+        return events.ToArray();
     }
 
     public async Task<Summary> Summarize(string device,string metric,Window window,CancellationToken ct)

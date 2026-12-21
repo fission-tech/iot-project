@@ -4,7 +4,9 @@ Agreed project direction, 17 December 2026. This is the working brief for `featu
 
 ## Goal
 
-Give operators a conversational, read-only way to explore their IoT system. Everyday questions about devices and measurements are first-class use cases. Troubleshooting and reports build on the same data.
+Give operators a conversational, read-only way to explore their IoT system. Everyday questions about devices and measurements are first-class use cases.
+
+The target also includes a live diagnostic agent that monitors incoming telemetry continuously, detects unusual patterns, and opens investigations without an operator question. It uses recent readings, device events, relevant history and manuals to draft evidence-backed reports for human review. Operators can approve, reject or correct a report and record what was missing. Save that feedback with the incident and use reviewed cases and corrections as evidence for future investigations. Measure improvement against reviewed incidents and held-out scenarios. Replay is a way to test the same investigation behavior with repeatable scenarios.
 
 | Operator question | What a useful answer must do |
 | --- | --- |
@@ -20,9 +22,12 @@ Give operators a conversational, read-only way to explore their IoT system. Ever
 - Preserve the .NET 8 Modbus TCP gateway, registry, Sparkplug B over MQTT, Mosquitto and qbee deployment. Reuse the existing decoder, Historian and TimescaleDB where appropriate. Verify available sources at runtime. The edge deployment alone does not guarantee historical access.
 - All equipment, faults, incidents and equipment manuals are simulated. Use the actual gateway path for live simulation tests. Clearly distinguish seeded history, replay time and live observations.
 - [Aarij's Diagnostics Lab](simulated-diagnostics.md) provides seeded SQLite runs, a local Qwen model via llama.cpp, saved chats, basic manual retrieval, reports and an experimental forecast. Assess each part on its merits. Its separate database, model and architecture are not binding decisions.
-- Start with a free locally runnable model. Evaluate accuracy, latency and resource use before changing models or adding services. Ollama, Qwen3 and a dedicated vector database are options.
+- Default to Groq's free tier with `openai/gpt-oss-20b`. Keep local Qwen available as an explicit alternative. The model chooses which allowed chat tool to request and with what arguments. The .NET host validates and executes read-only requests locally and sends the needed simulated evidence to the selected model. Groq conversations use their own SQLite files. Its replay mode uses the simulated corpus without the optional live observation snapshot.
+- Use port 5400 for the single local Groq operator dashboard. Reuse `state/assistant/data` for conversations and incident reports when replacing the dashboard process.
+- Monitor all four simulated devices with configurable polling, per-device enablement, sample counts and fault thresholds. Both pumps check an outlet-restriction signature, the motor checks for a frozen temperature signal during a load/current change, and the tank checks for a frozen level under sustained net flow. Use short fictional troubleshooting guides and defer industrial PDF ingestion and large-corpus RAG. Scope reviewed evidence to the device and fault pattern.
+- Build toward a configurable monitor, investigate, report and review loop comparable to HiveMQ Act. The model chooses from bounded read-only history, lifecycle events and guide lookups. The host executes calls and saves their evidence. Groq remains the default provider and local Qwen remains selectable. Broker-message and cron triggers and multi-site orchestration are later options.
 - Enforce read-only access in tools and permissions. Keep credentials out of prompts and logs. Treat retrieved content as data. No device writes, restarts, configuration changes, automatic remediation or deployment actions by the assistant. Saving conversations is separate from controlling equipment.
-- Defer predictive ML, LLM fine-tuning, future failure probabilities, proactive notifications and automatic tickets. The prototype forecast is experimental. Descriptive trends and documented threshold checks are in scope.
+- Defer predictive ML, LLM fine-tuning, future failure probabilities, external proactive notifications and automatic tickets. The prototype forecast is experimental. Continuous anomaly detection, descriptive trends, documented threshold checks and incident drafts for human review are in scope. Report approval records the review decision without authorizing an equipment action.
 
 ## Layer 0 decision — Simulation
 
@@ -50,7 +55,7 @@ Both pumps use consistent definitions and units. The [local simulation guide](lo
 
 Run live simulation every 10 seconds. Keep synthetic history small and repeatable, with only enough rows to demonstrate the agreed scenarios. Previous gateway readings are unnecessary for the PoC. No deletion is requested. Schema changes are allowed if needed. Keep injected causes and evaluation answers inaccessible to the assistant.
 
-Run the simulator, registry, gateway, broker, Historian and TimescaleDB locally without Grafana, qbee or cloud connections. Reuse the existing TimescaleDB database for readings and device events. Scope local queries to lab/lab-gw. Keep SQLite for conversations and prototype replay runs. Distinguish seeded observations from live readings independently of the Sparkplug historical flag.
+Run the simulator, registry, gateway, broker, Historian and TimescaleDB locally without Grafana or qbee. The telemetry pipeline stays local. The configured cloud model receives selected evidence for drafting. Reuse the existing TimescaleDB database for readings and device events. Scope local queries to lab/lab-gw. Keep SQLite for conversations, incidents and prototype replay runs. Distinguish seeded observations from live readings independently of the Sparkplug historical flag.
 
 ## Incremental plan
 
@@ -60,9 +65,9 @@ Milestone 1 implementation includes local editable controls, independent device 
 
 Milestone 2 implements [read-only inventory, status, latest readings, historical windows, summaries and comparisons](telemetry-queries.md), with a small Data Explorer. Functions are ready to expose through MCP. Current chat retains its latest-reading/status behaviour. Historical tool calling remains Milestone 3.
 
-Milestone 3 uses [the approved architecture](ai-assistant.md): existing Diagnostics.Lab as Agent Host, a separate IoT.McpServer stdio application and IoT.Data shared library. Six read-only tools reuse M2 functions. Tool calls, results and bounded follow-up context are persisted. Manual RAG and diagnostic reports remain later work.
+Milestone 3 uses [the approved architecture](ai-assistant.md): existing Diagnostics.Lab as Agent Host, a separate IoT.McpServer stdio application and IoT.Data shared library. Six read-only tools reuse M2 functions. Tool calls, results and bounded follow-up context are persisted.
 
-The model selects tools and arguments. The host formats verified tool schemas into answers so that the small local model cannot rewrite correct averages, counts or status labels into incorrect facts. This uses no question-pattern routing. Model tool selection remains a limitation to evaluate; evidence stays visible in the chat.
+The model selects tools and arguments for questions about telemetry. It can select predefined replies for greetings, questions about the assistant, and clarifications without requesting telemetry. The host renders those replies and formats verified tool results so model wording cannot change returned averages, counts or status labels. This uses no question-pattern routing. Evidence stays visible in the chat, and model tool selection remains a limitation to evaluate.
 
 Agree each step with the user, reuse what works and verify it independently before building on it. Keep components simple and separable. Avoid adding infrastructure without a demonstrated need.
 
@@ -71,6 +76,7 @@ Agree each step with the user, reuse what works and verify it independently befo
 3. **Read-only queries.** Verify inventory, polling status, latest readings, historical aggregates and comparisons without an LLM. Compute results in code or SQL. Bound time ranges and result sizes. Test duplicate device names across gateways and unavailable sources.
 4. **Tools and conversation.** Expose tested queries through MCP. Let the .NET host manage model calls, tool limits and conversation context. Verify tool selection, follow-ups, ambiguous requests and refusal of writes.
 5. **Documentation retrieval (RAG).** Use consistent fictional manuals and troubleshooting guides. Verify retrieved sections and citations, including cases where no document supports an answer.
-6. **Investigations and reports.** Combine the same tools for evidence-based explanations. Evaluate against withheld simulator truth and unfamiliar scenarios. Check numerical accuracy, citations and willingness to say when evidence is insufficient.
+6. **Live investigations and reports.** Detect a sustained unusual pattern in incoming telemetry and trigger an investigation. Combine aligned signals, device events and documentation to draft a report with observations, hypotheses, alternatives, uncertainty and suggested checks. Evaluate against withheld simulator truth and unfamiliar scenarios. Check numerical accuracy, citations and willingness to say when evidence is insufficient.
+7. **Human review and feedback.** Record decisions, corrections and confirmed outcomes with the report and evidence. Retrieve relevant reviewed incidents for future investigations. Track recurring errors and verify changes to detector rules, retrieval or report prompts against held-out scenarios before applying them.
 
 For each step, test the relevant normal and failure cases and check existing behavior for regressions. A plausible chat response alone is insufficient evidence of correctness. Follow the independent review process in [AGENTS.md](../AGENTS.md).

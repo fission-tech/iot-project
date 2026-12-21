@@ -5,13 +5,17 @@ using System.Text.Json;
 var builder = WebApplication.CreateBuilder(args);
 var config = builder.Configuration;
 if(args.Contains("--seed-local")) { await SeedHistory.Run(config); return; }
+using var modelHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromMinutes(4) };
+var model = args.Contains("--evaluate") ? null : new ChatModel(modelHttp,config);
+var cloud = model?.IsCloud == true;
 builder.WebHost.UseUrls(config["Lab:Url"] ?? "http://127.0.0.1:5400");
 var state = Path.GetFullPath(config["Lab:State"] ?? Path.Combine(builder.Environment.ContentRootPath,"state","diagnostics"));
 Directory.CreateDirectory(state);
 var seed = config.GetValue("Lab:Seed",7261);
 var local = config.GetValue<bool>("Lab:LocalTelemetry");
 var trials = local ? Array.Empty<Trial>() : Simulation.Generate(seed).ToArray();
-var store = new LabStore(Path.Combine(state,local ? "local-chats.db" : "lab.db"));
+var databaseName = local ? "local-chats" : "lab";
+var store = new LabStore(Path.Combine(state,databaseName+(cloud ? "-groq.db" : ".db")));
 store.Initialize(seed,trials);
 var diagnostics = new Diagnostics.Lab.Diagnostics(trials.Take(Simulation.TrainingCount));
 var manuals = new ManualIndex(Path.Combine(AppContext.BaseDirectory,"Manuals"));
@@ -26,35 +30,62 @@ if (config.GetValue<int?>("Lab:ReplayRun") is int replay)
     builder.Services.AddHostedService(_=>new Replay(trials[replay-1].Episode,config.GetValue("Lab:ModbusPort",15020),
         Math.Clamp(config.GetValue("Lab:SecondsPerMinute",3),1,60)));
 }
-using var model = new HttpClient { BaseAddress=new Uri(config["Lab:ModelUrl"] ?? "http://127.0.0.1:11439"),Timeout=TimeSpan.FromMinutes(4) };
 using var demo = new HttpClient { BaseAddress=new Uri(config["Lab:DemoUrl"] ?? "http://127.0.0.1:5200"),Timeout=TimeSpan.FromSeconds(3) };
 using var registry = new HttpClient { BaseAddress=new Uri("http://127.0.0.1:15300"), Timeout=TimeSpan.FromSeconds(3) };
-async Task<LiveContext.Reading[]?> Latest(CancellationToken ct)
+var telemetry=local ? new TelemetryQueries(registry,config["Lab:Historian"]!) : null;
+var monitorEnabled=local && config.GetValue("Lab:Monitoring:Enabled",config.GetValue("Lab:PumpMonitor",true));
+var rules=monitorEnabled ? DeviceRules.Load(config.GetSection("Lab:Monitoring:Devices")) : [];
+var pollSeconds=config.GetValue("Lab:Monitoring:PollSeconds",5);
+LabStore? incidents=null;
+var guideDirectory=Path.Combine(AppContext.BaseDirectory,"LiveGuides");
+if(monitorEnabled)
 {
-    try { return await LiveContext.Local(registry, config["Lab:Historian"]!, ct); }
-    catch (Exception e) when (e is HttpRequestException or JsonException or Npgsql.NpgsqlException or TimeoutException
-        || e is TaskCanceledException && !ct.IsCancellationRequested) { return null; }
+    if(pollSeconds is <1 or >60) throw new InvalidOperationException("Monitoring PollSeconds must be 1–60.");
+    incidents=new LabStore(Path.Combine(state,"pump-incidents.db"));
+    incidents.InitializeIncidents();
+    var guides=rules.Select(rule=>rule.GuideFile).Distinct().ToDictionary(file=>file,
+        file=>File.ReadAllText(Path.Combine(guideDirectory,file)));
+    if(rules.Length>0)
+        builder.Services.AddHostedService(services=>new DeviceMonitor(telemetry!,incidents,
+            new DeviceInvestigator(telemetry!,incidents,model!,guides,services.GetRequiredService<ILogger<DeviceInvestigator>>()),
+            rules,pollSeconds,services.GetRequiredService<ILogger<DeviceMonitor>>()));
 }
-var assistant = new Assistant(store,diagnostics,manuals,model,config["Lab:Model"] ?? "lab-model",demo,config["Lab:Historian"]);
+var assistant = new Assistant(store,diagnostics,manuals,model!,demo,config["Lab:Historian"]);
 var app = builder.Build();
 var serverPath=config["Lab:McpServerPath"] ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../../IoT.McpServer/bin/Debug/net8.0/IoT.McpServer.dll"));
-var agent=local ? new ToolAgent(model,config["Lab:Model"]??"lab-model",serverPath,config["Lab:Historian"]!,
+var agent=local ? new ToolAgent(model!,serverPath,config["Lab:Historian"]!,
     app.Services.GetRequiredService<ILogger<ToolAgent>>(),config.GetValue("Lab:TurnTimeoutSeconds",120)) : null;
 using var agentBusy=new SemaphoreSlim(1);
 app.UseDefaultFiles();
 app.UseStaticFiles();
-if(local) DataApi.Map(app,new TelemetryQueries(registry,config["Lab:Historian"]!));
-if (local) app.MapGet("/api/local-readings", async (CancellationToken ct) =>
-    await Latest(ct) is { } rows ? Results.Ok(rows)
-    : Results.Json(new { error="Local registry or Historian unavailable." },statusCode:503));
-if(local) app.MapGet("/api/local-history",async (string device,string origin,CancellationToken ct)=>
+if(telemetry is not null) DataApi.Map(app,telemetry);
+if(incidents is not null)
 {
-    try { return Results.Ok(await LiveContext.History(config["Lab:Historian"]!,device,origin,ct)); }
-    catch(ArgumentException e) { return Results.BadRequest(new {error=e.Message}); }
-    catch(Exception e) when(e is Npgsql.NpgsqlException or TimeoutException) {
-        return Results.Json(new {error="Historian unavailable."},statusCode:503);
+    app.MapGet("/api/monitoring",()=>new {pollSeconds,devices=rules.Select(r=>new {r.Device,r.Pattern,r.Samples,r.Thresholds})});
+    app.MapGet("/api/incidents",()=>incidents.Incidents());
+    app.MapGet("/api/pump-incidents",()=>incidents.Incidents("Pump-01"));
+    app.MapGet("/guides/{device}",(string device)=>
+    {
+        var file=device.ToLowerInvariant() switch {
+            "pump-01" or "pump-02"=>"Pump-01.md","motor-01"=>"Motor-01.md","tank-01"=>"Tank-01.md",_=>null
+        };
+        return file is null ? Results.NotFound() : Results.File(Path.Combine(guideDirectory,file),"text/plain; charset=utf-8");
+    });
+    app.MapPost("/api/incidents/{id:long}/review",(long id,IncidentReview review)=>Review(id,review));
+    app.MapPost("/api/pump-incidents/{id:long}/review",(long id,IncidentReview review)=>Review(id,review,"Pump-01"));
+
+    IResult Review(long id,IncidentReview review,string? device=null)
+    {
+        var note=review.Note?.Trim()??"";
+        if(review.ExpectedModelDraft is not bool expectedModelDraft)
+            return Results.BadRequest(new {error="Reload the report before reviewing it."});
+        if(review.Decision is not ("approved" or "corrected") || note.Length>1000 ||
+            review.Decision=="corrected" && note.Length==0)
+            return Results.BadRequest(new {error="Approve the report or enter a correction of up to 1,000 characters."});
+        return incidents.ReviewIncident(id,review.Decision,note,expectedModelDraft,device) ? Results.Ok(new {saved=true}) :
+            Results.Conflict(new {error="This report changed, was already reviewed, or is unavailable. Check the latest report."});
     }
-});
+}
 app.MapGet("/api/runs",()=>trials.Select(t=>new { t.Episode.Id,t.Episode.Asset,t.Episode.Start }));
 app.MapGet("/api/report/{run:int}/{minute:int}",(int run,int minute)=>Valid(run,minute)
     ? Results.Ok(diagnostics.Report(store.Read(run,minute),minute)) : Results.BadRequest());
@@ -70,6 +101,8 @@ app.MapPost("/api/chats/{id}/messages",async (string id,Question request,Cancell
 {
     if (store.Threads(id).FirstOrDefault() is not { } chat) return Results.NotFound();
     if (string.IsNullOrWhiteSpace(request.Text) || request.Text.Length>2000) return Results.BadRequest();
+    if (!local && cloud && request.Live)
+        return Results.BadRequest(new { error="Uncheck the optional live observation snapshot to use cloud replay." });
     var history = store.History(id);
     if(local && !await agentBusy.WaitAsync(0,ct))return Results.Conflict(new {error="Another local answer is being generated. Retry when it finishes."});
     try
@@ -80,10 +113,14 @@ app.MapPost("/api/chats/{id}/messages",async (string id,Question request,Cancell
         return store.Append(id,history.Count,request.Text,answer,evidence) ? Results.Ok(new { answer })
             : Results.Conflict(new { error="Another turn completed. Reload the conversation and retry." });
     }
+    catch (GroqRequestException e)
+    {
+        return Results.Json(new { error=e.Message },statusCode:e.Status);
+    }
     catch (Exception e) when (e is HttpRequestException or InvalidDataException or JsonException or KeyNotFoundException or IOException or ModelContextProtocol.McpException
         || e is OperationCanceledException && !ct.IsCancellationRequested)
     {
-        return Results.Json(new { error="Local model or MCP server unavailable, timed out or returned an invalid response. Retry after checking local services." },statusCode:503);
+        return Results.Json(new { error="Model or MCP server unavailable, timed out or returned an invalid response. Retry after checking the configured services." },statusCode:503);
     }
     finally { if(local)agentBusy.Release(); }
 });

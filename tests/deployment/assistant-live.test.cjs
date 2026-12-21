@@ -1,6 +1,6 @@
 // Real local-model acceptance checks. Temporarily stops Pump-01, then restores its controls.
 const assert=require('node:assert/strict');
-const base='http://127.0.0.1:5400/api';
+const base=(process.env.IOT_ASSISTANT_URL || 'http://127.0.0.1:5400')+'/api';
 const sim='http://127.0.0.1:15320/api/simulation';
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function api(url,method='GET',body){
@@ -46,7 +46,7 @@ function hasNumber(text,value){
  try{
   await api(sim+'/Pump-01','PUT',{...initial,running:false,scenario:'normal'});
   for(let i=0;i<35;i++){
-   const rows=await api(base+'/local-readings');
+   const {readings:rows}=await api(base+'/data/latest');
    if(rows.some(r=>r.device==='Pump-01'&&r.metric==='Running'&&r.value===0&&!r.stale))break;
    await delay(1000);
   }

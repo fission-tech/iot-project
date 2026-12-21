@@ -27,8 +27,8 @@ async function check() {
   await new Promise(resolve=>probe.close(resolve));
   let child;
   async function start() {
-    child=spawn('dotnet',[path.join(project,'bin/Debug/net8.0/Diagnostics.Lab.dll'),'--Lab:State',state,
-      '--Lab:Url',url,'--Lab:ModelUrl','http://127.0.0.1:'+model.address().port],{cwd:project,stdio:'ignore'});
+    child=spawn('dotnet',[process.env.IOT_ASSISTANT_DLL || path.join(project,'bin/Debug/net8.0/Diagnostics.Lab.dll'),'--Lab:State',state,
+      '--Lab:Url',url,'--Lab:ModelProvider','local','--Lab:ModelUrl','http://127.0.0.1:'+model.address().port],{cwd:project,stdio:'ignore'});
     for(let i=0;i<80;i++) {
       if(child.exitCode!==null) throw Error('Lab exited early');
       try {if((await fetch(url+'/api/runs')).ok) return;} catch {}

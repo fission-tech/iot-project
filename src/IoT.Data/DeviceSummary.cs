@@ -3,12 +3,6 @@ namespace IoT.Data;
 public static class DeviceSummary
 {
     // Reporting is recent telemetry. Running is a separate equipment measurement.
-    public static string Describe(LiveContext.Reading[] readings,DateTime now)
-    {
-        var states=States(readings,now);
-        return $"{states.Length} registered devices; {states.Count(s=>s.Reporting)} reporting recent telemetry (within 30 seconds).\n"+
-            string.Join("\n",states.Select(s=>$"- {s.Device}: {s.ReportingState}{(s.Partial ? " (some metrics missing or stale)" : "")}; {s.RunningState}."));
-    }
     public record State(string Device,bool Enabled,bool Reporting,string ReportingState,string RunningState,bool Partial,DateTime? LastObservedUtc);
     public static State[] States(LiveContext.Reading[] readings,DateTime now)
     {

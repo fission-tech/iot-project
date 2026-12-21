@@ -32,6 +32,34 @@ The launcher builds the MCP server through its project reference and uses the ex
 
 Open [the assistant](http://127.0.0.1:5400). Expand **Tools used** beneath an answer to inspect arguments, actual tool result, execution time and error state. Data Explorer remains available for independent verification.
 
+Set `GROQ_API_KEY` in the process or Windows user environment and run `./scripts/Start-DiagnosticsLab.ps1 -LocalTelemetry`. Groq is the default and uses `openai/gpt-oss-20b`. Add `-ModelProvider local` for local Qwen, or `-Port 5410` to run alongside an existing assistant. For replay, omit `-LocalTelemetry`. The key is added only to the HTTPS authorization header. The launcher skips the local inference runtime in Groq mode.
+
+### Live device investigations
+
+The live assistant polls every five seconds by default. Detectors use consecutive, fresh, good-quality samples aligned by acquisition time. Historical MQTT samples, seed data and missing measurements do not qualify. Each device tracks its own incident and recovery.
+
+| Device | Default trigger | Per-device settings under `Lab:Monitoring:Devices:<device>` |
+| --- | --- | --- |
+| Pump-01, Pump-02 | Three running samples show flow at least 12 L/min below expected and outlet pressure at least 0.4 bar above expected at steady load. | `Enabled`, `Samples`, `FlowDeficit`, `PressureExcess`, `MaxLoadSpread` (5 percentage points) |
+| Motor-01 | Four running samples show temperature variation at most 0.2 °C as load changes by at least 15 percentage points and current changes at least 1 A in the same direction. | `Enabled`, `Samples`, `MaximumFrozenSpread`, `MinimumLoadChange`, `MinimumCurrentChange` |
+| Tank-01 | Three samples show level variation at most 0.3 percentage points while net flow stays at least 6 L/min in one direction and level stays away from empty and full. | `Enabled`, `Samples`, `MaximumFrozenSpread`, `MinimumNetFlow` |
+
+Set `Lab__Monitoring__PollSeconds` to 1–60 and per-device `Samples` to 3–12 in the launch environment. The Monitoring rules panel shows active rules and polling cadence. Changes are read at startup. This PowerShell example sets an 18 L/min trigger for Pump-02 and disables the tank rule.
+
+```powershell
+Set-Item Env:Lab__Monitoring__Devices__Pump-02__FlowDeficit 18
+Set-Item Env:Lab__Monitoring__Devices__Tank-01__Enabled false
+./scripts/Start-DiagnosticsLab.ps1 -LocalTelemetry
+```
+
+The app saves trigger evidence first and queues model investigations one at a time. The model receives aligned readings and up to three recent reviews for the same device and fault pattern. It chooses up to three follow-up tools in a 45-second budget. It can read metrics before or through the trigger, inspect that device's recorded lifecycle events and gateway events, or read the matching simulated guide. The incident stores the tool arguments, results and durations. The host fixes the cutoff when the incident opens.
+
+Open **Investigation evidence** to inspect the reads. If the model is unavailable, tool reads fail, or the investigation queue is full, the trigger-based report remains available. **Approve report** and **Save correction** record human review. Existing Pump-01 cases in `pump-incidents.db` are migrated with their IDs and reviews. All four devices use the same model client. An alternative model needs support for the tool-call protocol used by the client.
+
+For end-to-end verification, point `IOT_ASSISTANT_URL` at a live telemetry instance with fresh incident state and run `node tests/deployment/pump-monitor.test.cjs`. The check exercises a normal load change, restriction, recovery, feedback reuse and approval, then restores the simulator controls.
+
+The model requests tools and arguments. The .NET host checks the request against the allowed schema, executes it locally over MCP and returns the result to the model. Groq receives the question, tool descriptions and selected simulated evidence. The local registry, Historian and MCP server stay on the lab host.
+
 ## Tools
 
 | Tool | Purpose |

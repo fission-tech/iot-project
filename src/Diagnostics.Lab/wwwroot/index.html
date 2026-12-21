@@ -4,6 +4,11 @@
 <body><aside><header><span class="mark" aria-hidden="true">∿</span><span>Diagnostics lab</span></header>
 <button id="new">+ New conversation</button><h2>Conversations</h2><nav id="threads"></nav></aside>
 <main><div class="overline">OPERATIONS / SIMULATION</div><h1>Skid diagnostics</h1>
+<section id="pump-incidents" hidden aria-labelledby="pump-heading">
+<h2 id="pump-heading">Live device investigations</h2>
+<div id="monitor-rules"></div>
+<p id="pump-review-status" role="status"></p><div id="pump-reports"></div>
+</section>
 <details id="local" hidden open><summary>Local simulator · latest readings (UTC)</summary><div id="readings"></div></details>
 <div id="simulation-links" hidden><a href="http://127.0.0.1:15320">Simulation controls</a>
 <h2>Data explorer</h2><div class="actions">
@@ -22,4 +27,4 @@
 <section id="messages" aria-live="polite"></section><div id="suggest"><button>What changed from baseline?</button><button>How likely is a pump stop?</button><button>Explain the filter manual.</button></div>
 <form><label for="text">Ask about the system</label><textarea id="text" maxlength="2000" rows="3" placeholder="Compare flow and pressure and cite the relevant manual." required></textarea>
 <div class="actions"><label><input type="checkbox" id="live"> Include live .NET demo</label><button id="send">Send</button></div></form><p id="status" role="status"></p>
-</main><script src="data.js"></script><script src="lab.js"></script></body></html>
+</main><script src="data.js"></script><script src="pump-incidents.js"></script><script src="lab.js"></script></body></html>
