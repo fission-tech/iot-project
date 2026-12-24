@@ -1,6 +1,6 @@
 # Local simulation
 
-Milestone 1 uses four independent fictional devices, 25 metrics and a 10-second update/poll interval. Controls use the same device model as the small history generator. These simplified relationships are for this PoC and do not represent certified equipment specifications.
+The simulator has four independent fictional devices and a weather station, with 26 metrics and a 10-second update/poll interval. Controls use the same device model as the small history generator. These simplified relationships are for this PoC and do not represent certified equipment specifications.
 
 ## Start and inspect
 
@@ -27,7 +27,7 @@ To start the assistant with live readings too, use `./scripts/Start-DiagnosticsL
 - **Load** sets the target operating load from 0–100%. For the tank, it controls inlet flow.
 - **Running** stops or starts equipment. A stopped pump remains reachable, reports Running=false and zero flow/vibration. Temperature cools gradually.
 - **Scenario** selects normal operation, a frozen primary sensor or an unavailable Modbus unit. Pumps also support outlet restriction. Change the Load field to increase or decrease demand.
-- **Severity** controls outlet restriction from 0–100%. It has no effect on the other scenarios.
+- **Severity** controls outlet restriction, or a heatwave of up to 15 °C on the weather station. It has no effect on the other scenarios.
 - **Repeat seed** controls small deterministic pump measurement variation. Reset the same device with the same settings to reproduce its sequence.
 - **Apply** validates and saves changes. They take effect within the next 10-second update. Each device's settings are independent.
 - **Reset** resets this device's physical model and step counter using its saved settings. Select Normal and Apply to remove an injected fault. Recovery is gradual where the equipment has stored thermal or restriction state.
@@ -44,9 +44,13 @@ Offline removes the device's Modbus unit from the server. The gateway encounters
 
 The 100 L tank maintains its own mass balance using inlet and outlet flow. It never receives water from either simulated pump. Flow is limited at the empty/full boundaries.
 
+## Weather
+
+Weather-01 reports the outdoor temperature of a fictional temperate site. It follows seasonal and daily cycles with slower weather fronts, all calculated from the UTC time. Every pump and the motor run about 0.6 °C warmer for each 1 °C outdoors, with a delay. Load, flow, pressure, vibration and current are unaffected. The **Heatwave** scenario warms the whole site gradually. Taking the weather station offline hides the reading but does not change the weather.
+
 ## Register map and operating envelopes
 
-Addresses start at zero. Numeric holding registers are signed 16-bit values scaled by 0.1. Coils are boolean. Normal envelopes below apply after settling and while running, except the tank levels. They describe generated values and are not automatically incident thresholds.
+Addresses start at zero. Numeric holding registers are signed 16-bit values scaled by 0.1. Coils are boolean. Normal envelopes below apply after settling and while running, except the tank levels. They describe generated values and are not automatically incident thresholds. Pump and motor temperatures are for 15 °C outdoors.
 
 | Device / unit | Metric | Register and address | Unit | Normal range |
 | --- | --- | --- | --- | --- |
@@ -68,14 +72,27 @@ Addresses start at zero. Numeric holding registers are signed 16-bit values scal
 | Tank-01 | OutletFlow | holding 2 | L/min | 0–20 |
 | Tank-01 | HighLevelAlarm | coil 0 | boolean | true at level >=80 |
 | Tank-01 | LowLevelAlarm | coil 1 | boolean | true at level <=20 |
+| Weather-01 / 5 | OutdoorTemperature | holding 0 | °C | about -6 to 34 |
 
-## Small history dataset
+## Generated history
 
-With the local services running, execute:
+There are two datasets. The same command creates both. With the local services running, execute:
 
 ```powershell
 ./scripts/Seed-LabHistory.ps1
 ```
+
+### A year of history
+
+The live equipment model runs through the past twelve months at its normal 10-second step. One snapshot is kept every 15 minutes, about 900,000 readings and 240 MB in total. It includes weather, daily and weekly production patterns, sudden and gradual faults, frozen sensors, outages and a heatwave. Running the command again adds the time since the last run. The faults keep their original dates.
+
+The readings are in their own table, `simulated_history`, because live readings are deleted after 90 days. Queries select them with `origin=history`. The Data Explorer lists them as **Generated history (past year)**.
+
+Thirteen faults and events are planned. Eight have a fictional past incident with a report and a human review, including corrections and two false alarms. They appear in the incident list marked **Fictional past incident**, and later investigations can use their reviews. The other five were never noticed. They exist only in `simulation_private.faults`, so they can test whether the agent finds them. Outages appear as missing readings. The generated year has no connection events.
+
+The command writes past incidents to the assistant's data folder and the seed connection needs table-creation rights. Start the simulator first so that the registry and Historian know every device.
+
+### Small fleet-v1 dataset
 
 This creates 60 snapshots per device across ten minutes, starting two hours before the first run's UTC hour. It covers normal operation, a load change, restriction or a frozen sensor, a Pump-01 communication gap and recovery. There are 1,465 measurement rows because five Pump-01 snapshots are unavailable. No waiting or model inference is needed.
 
@@ -83,16 +100,17 @@ The seed command writes directly to TimescaleDB using the same formulas and regi
 
 Rerunning the command preserves the original time anchor and adds no duplicate observations. Keep the registry's metric IDs stable for repeat runs. The command rejects a changed identity map rather than generating a second copy under different IDs.
 
-Injected labels are in `simulation_private.truth`. The assistant's existing SELECT-only login has no access to this schema. Public measurement history exposes observations and source, without injected cause labels.
+Injected labels are in `simulation_private.truth` and `simulation_private.faults`. The assistant's existing SELECT-only login has no access to this schema. Public measurement history exposes observations and source, without injected cause labels.
 
 ## Verification and stop
 
 ```powershell
+dotnet run --project tests/Diagnostics.Checks
 dotnet run --project tests/IoT.Checks -- --simulation-only
 node tests/deployment/lab.test.cjs
 ```
 
-The first checks model relationships, recovery, repeatability, input bounds, independent devices, tank balance and register encoding. The second requires the local services and Chrome. It exercises browser controls, real Modbus failure/recovery and settings persistence, then restores the original controls.
+The first checks the generated year, detection rules and incident handling, and needs no running services. The second checks model relationships, recovery, repeatability, input bounds, independent devices, tank balance, weather and register encoding. The third requires the local services and Chrome. It exercises browser controls, real Modbus failure/recovery and settings persistence, then restores the original controls.
 
 Stop data collection explicitly when finished:
 

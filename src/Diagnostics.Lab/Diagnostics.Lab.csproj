@@ -13,8 +13,10 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.31" />
     <PackageReference Include="Npgsql" Version="8.0.7" />
     <PackageReference Include="FluentModbus" Version="5.3.2" />
+    <InternalsVisibleTo Include="Diagnostics.Checks" />
     <Content Include="Manuals/**/*.md" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="LiveGuides/**/*.md" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../docs/equipment/*.pdf" LinkBase="Documents" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../docs/broker-history.md" Link="Manuals/SYS-BROKER.md" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../README.md" Link="Manuals/SYS-ARCH.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

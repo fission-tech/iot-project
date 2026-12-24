@@ -18,6 +18,8 @@ static class TelemetryChecks
         Invalid(()=>TelemetryQueries.ParseWindow("2020-01-01T00:00:00Z","2020-03-01T00:00:00Z","seed"));
         Invalid(()=>TelemetryQueries.ParseWindow(null,DateTime.UtcNow.AddDays(1).ToString("O"),"mqtt"));
         Invalid(()=>TelemetryQueries.ParseWindow(null,null,"all"));
+        Invalid(()=>TelemetryQueries.ParseWindow("2020-01-01T00:00:00Z","2021-01-02T00:00:00Z","history"));
+        var year=TelemetryQueries.ParseWindow("2020-01-01T00:00:00Z","2021-01-01T00:00:00Z","history");
         var connection=Environment.GetEnvironmentVariable("TELEMETRY_TEST_ADMIN") ?? throw new Exception("Set TELEMETRY_TEST_ADMIN for isolated SQL fixtures.");
         var reader=Environment.GetEnvironmentVariable("TELEMETRY_TEST_READER") ?? throw new Exception("Set TELEMETRY_TEST_READER.");
         var schema="m2_"+Guid.NewGuid().ToString("N");
@@ -91,13 +93,29 @@ static class TelemetryChecks
             await Rejected(async()=>await data.Summarize("Pump-01","Missing",w,default),typeof(KeyNotFoundException));
             await Rejected(async()=>await data.History("Pump-01","Temperature",w,501,default),typeof(ArgumentException));
             await Rejected(async()=>await data.Latest(null,"Temperature",default),typeof(ArgumentException));
+            try { await data.Summarize("Pump-01","Temperature",year,default); throw new Exception("Missing generated history accepted"); }
+            catch(ArgumentException e) { Check(e.Message.Contains("Seed-LabHistory"),"Missing generated history explains how to create it"); }
+            await Execute($"""
+                CREATE TABLE {schema}.simulated_history(time timestamptz,node text,device text,metric text,value float8,quality text,received_at timestamptz);
+                INSERT INTO {schema}.simulated_history VALUES
+                ('2020-01-01 00:15:00Z','lab/lab-gw','Pump-01','old-key',4,'good',now()),
+                ('2020-01-01 00:30:00Z','lab/lab-gw','Pump-01','old-key',8,'good',now()),
+                ('2020-01-01 01:00:00Z','lab/lab-gw','Pump-01','old-key',99,'good',now()),
+                ('2020-01-01 00:15:00Z','other/gateway','Pump-01','old-key',888,'good',now());
+                GRANT SELECT ON {schema}.simulated_history TO grafana_reader;
+                """);
+            var generated=await data.Summarize("Pump-01","Temperature",TelemetryQueries.ParseWindow("2020-01-01T00:00:00Z","2020-01-01T01:00:00Z","history"),default);
+            Check(generated is {Samples:2,Average:6,ExpectedSlots:4,OccupiedSlots:2,CoveragePercent:50},"Generated history uses its own table and 15-minute slots");
+            Check((await data.Summarize("Pump-01","Temperature",w,default)).Average==40,"Generated history stays out of other sources");
+            Check(await data.SeedWindow("Pump-01","Temperature",default,"history") is {Origin:"history"} available &&
+                available.FromUtc==new DateTime(2020,1,1,0,15,0,DateTimeKind.Utc),"Generated history range");
             await using var readDb=new NpgsqlConnection(builder.ConnectionString);
             await readDb.OpenAsync();
             try { await using var write=new NpgsqlCommand("DELETE FROM readings",readDb);await write.ExecuteNonQueryAsync();throw new Exception("Reader can write"); }
             catch(PostgresException e) when(e.SqlState=="42501") {}
             var unavailable=new TelemetryQueries(registry,"Host=127.0.0.1;Port=1;Database=absent;Timeout=1");
             Check((await unavailable.Inventory(default)).Length==4,"Inventory independent of database availability");
-            Console.WriteLine("PASS UTC windows, full SQL aggregates, quality/null/non-finite data, gaps, truncation, renames, gateway/source isolation, comparisons, missing data, validation and SELECT-only access.");
+            Console.WriteLine("PASS UTC windows, full SQL aggregates, quality/null/non-finite data, gaps, truncation, renames, gateway/source isolation, comparisons, missing data, generated history, validation and SELECT-only access.");
         }
         finally { await Execute($"DROP SCHEMA IF EXISTS {schema} CASCADE"); }
     }

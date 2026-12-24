@@ -16,10 +16,10 @@ async function get(op,params={}){
 }
 (async()=>{
  const inventory=await get('devices');
- assert.equal(inventory.status,200);assert.equal(inventory.data.devices.length,4);
+ assert.equal(inventory.status,200);assert.equal(inventory.data.devices.length,5);
  assert.ok(inventory.data.devices.flatMap(d=>d.metrics).every(m=>m.type&&m.id&&Number.isFinite(m.scale)));
- const status=await get('status');assert.equal(status.data.registeredCount,4);
- const latest=await get('latest');assert.equal(latest.data.readings.length,25);
+ const status=await get('status');assert.equal(status.data.registeredCount,5);
+ const latest=await get('latest');assert.equal(latest.data.readings.length,26);
  assert.equal((await get('latest',{device:'Pump-01',metric:'Temperature'})).data.readings.length,1);
  const seedWindow=await get('seed-window',{device:'Pump-01',metric:'Temperature'});
  assert.ok(seedWindow.data.window);
@@ -51,7 +51,7 @@ async function get(op,params={}){
  try{
   const page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(assistantUrl);
-  await page.waitForFunction(()=>document.querySelector('#data-device').options.length===4);
+  await page.waitForFunction(()=>document.querySelector('#data-device').options.length===5);
   await page.selectOption('#data-device','Pump-01');
   await page.selectOption('#data-origin','seed');
   await page.waitForFunction(()=>new Date(document.querySelector('#data-from').value).getTime()<Date.now()-3600000);

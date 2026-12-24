@@ -47,6 +47,16 @@ static class SimulationChecks
         tank.Control=new(0);
         for(int i=0;i<100;i++) tank.Advance();
         Check(tank.Values[4]==1,"Low-level alarm");
+        var fleet=LabFleet.Devices.Select(d=>new LabFleet.Model(d)).ToArray();
+        var station=fleet.Single(m=>m.Device.Id=="Weather-01");
+        void Weather(int count,DateTime at) { for(int i=0;i<count;i++) LabFleet.Advance(fleet,at); }
+        var winter=new DateTime(2026,1,9,3,0,0,DateTimeKind.Utc);
+        var summer=new DateTime(2026,7,20,15,0,0,DateTimeKind.Utc);
+        Weather(60,winter); var chilled=fleet[2].Values.ToArray();
+        Weather(60,summer); var warmed=fleet[2].Values.ToArray();
+        Check(Math.Abs(warmed[0]-chilled[0]-0.6*(LabFleet.Outdoor(summer)-LabFleet.Outdoor(winter)))<0.3 && warmed[3]==chilled[3],"Weather moves temperature but not current");
+        station.Control=new(Scenario:"heatwave",Severity:100); Weather(400,summer);
+        Check(Math.Abs(station.Values[0]-LabFleet.Outdoor(summer)-15)<0.2 && Math.Abs(fleet[2].Values[0]-warmed[0]-9)<0.3,"Heatwave warms every device");
         foreach(var invalid in new[] {new LabFleet.Settings(double.NaN),new(101),new(50,true,"unknown"),new(50,true,"normal",101),new(50,true,"load-change")})
         {
             bool rejected=false;
@@ -56,6 +66,8 @@ static class SimulationChecks
         using var server=new ModbusTcpServer();
         server.AddUnit(1); pump.Write(server);
         Check(server.GetHoldingRegisters(1).GetBigEndian<short>(3)==0 && (server.GetCoils(1)[0]&1)==0,"Register scaling and stopped flag");
-        Console.WriteLine("PASS: simulation relationships, gradual changes, faults, recovery, determinism, independence, tank bounds, validation and register encoding.");
+        station.Reset(); station.Control=new(); Weather(1,winter); server.AddUnit(5); station.Write(server);
+        Check(station.Values[0]<0 && server.GetHoldingRegisters(5).GetBigEndian<short>(0)==(short)Math.Round(station.Values[0]*10),"Below-zero register encoding");
+        Console.WriteLine("PASS: simulation relationships, gradual changes, faults, recovery, determinism, independence, tank bounds, weather, validation and register encoding.");
     }
 }

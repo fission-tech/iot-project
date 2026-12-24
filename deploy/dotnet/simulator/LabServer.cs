@@ -39,10 +39,10 @@ static class LabServer
         {
             lock(server.Lock)
             {
+                LabFleet.Advance(models,DateTime.UtcNow);
                 foreach(var m in models)
                 {
                     var unit=m.Device.UnitId;
-                    m.Advance();
                     if(m.Control.Scenario=="offline") { if(online.Remove(unit)) server.RemoveUnit(unit); }
                     else { if(online.Add(unit)) server.AddUnit(unit); m.Write(server); }
                 }

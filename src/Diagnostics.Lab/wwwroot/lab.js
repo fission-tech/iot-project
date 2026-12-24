@@ -111,8 +111,8 @@ task(async()=>{
     document.title=document.querySelector('h1').textContent='Local IoT assistant';
     document.querySelectorAll('.controls,details:not(#local)').forEach(x=>x.style.display='none');
     el('live').parentElement.hidden=true;
-    el('text').placeholder='Ask about devices, readings or historical summaries';
-    el('suggest').replaceChildren(...['Which devices are reporting?', 'What is Pump-01’s temperature?', 'Compare pump loads.'].map(q=>element('button',q)));
+    el('text').placeholder='Ask about devices, readings, trends, past incidents or possible causes';
+    el('suggest').replaceChildren(...['Which devices are reporting?', 'What is Pump-01’s temperature?', 'How does Motor-01 temperature in January compare with now? Is the weather affecting it?', 'Has Pump-01 had flow problems before?'].map(q=>element('button',q)));
     el('local').hidden=false;
     el('simulation-links').hidden=false;
     startDeviceIncidents();

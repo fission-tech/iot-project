@@ -14,8 +14,11 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
         string? InterfaceId=null,byte UnitId=0)
     {
         // Only the approved local catalogue supplies an equipment type. Unknown devices remain unclassified.
-        public string? EquipmentType=>Id switch {"Pump-01" or "Pump-02"=>"pump","Motor-01"=>"motor","Tank-01"=>"tank",_=>null};
+        public string? EquipmentType=>Id switch {"Pump-01" or "Pump-02"=>"pump","Motor-01"=>"motor","Tank-01"=>"tank","Weather-01"=>"weather station",_=>null};
     }
+    // Generated 15-minute history lives in its own table, away from live retention and rollups.
+    public const string HistoryOrigin="history";
+    public const int HistoryIntervalSeconds=900;
     public record Window(DateTime FromUtc,DateTime ToUtc,string Origin);
     public record Observation(DateTime Time,DateTime? ReceivedAt,double? Value,string Quality);
     public record DeviceObservation(DateTime Time,Dictionary<string,double?> Values);
@@ -47,41 +50,65 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
                 pollingState=polling.FirstOrDefault(p=>p.DeviceId==s.Device)?.State ?? "unavailable"})};
     }
 
+    public static DateTime ParseTime(string text)
+    {
+        if(!Regex.IsMatch(text,@"(Z|[+-]\d{2}:\d{2})$",RegexOptions.IgnoreCase) ||
+            !DateTimeOffset.TryParse(text,CultureInfo.InvariantCulture,DateTimeStyles.None,out var value))
+            throw new ArgumentException("Use an ISO timestamp with Z or a timezone offset.");
+        return value.UtcDateTime;
+    }
     public static Window ParseWindow(string? from,string? to,string origin,DateTime? clock=null)
     {
         var now=clock ?? DateTime.UtcNow;
-        DateTime Parse(string text)
-        {
-            if(!Regex.IsMatch(text,@"(Z|[+-]\d{2}:\d{2})$",RegexOptions.IgnoreCase) ||
-                !DateTimeOffset.TryParse(text,CultureInfo.InvariantCulture,DateTimeStyles.None,out var value))
-                throw new ArgumentException("Use an ISO timestamp with Z or a timezone offset.");
-            return value.UtcDateTime;
-        }
-        var end=to is null ? now : Parse(to);
-        var start=from is null ? end.AddMinutes(-10) : Parse(from);
-        if(origin is not ("mqtt" or "seed")) throw new ArgumentException("Origin must be mqtt or seed.");
-        if(start>=end || end>now || end-start>TimeSpan.FromDays(31))
-            throw new ArgumentException("Use an ordered time range ending at or before now, no longer than 31 days.");
+        var end=to is null ? now : ParseTime(to);
+        var start=from is null ? end.AddMinutes(-10) : ParseTime(from);
+        if(origin is not ("mqtt" or "seed" or HistoryOrigin)) throw new ArgumentException("Origin must be mqtt, history or seed.");
+        var days=origin==HistoryOrigin ? 366 : 31;
+        if(start>=end || end>now || end-start>TimeSpan.FromDays(days))
+            throw new ArgumentException($"Use an ordered time range ending at or before now, no longer than {days} days for {origin}.");
         return new(start,end,origin);
     }
 
-    static Device FindDevice(Device[] devices,string id) => devices.FirstOrDefault(d=>d.Id==id)
-        ?? throw new KeyNotFoundException("Device not registered in this gateway.");
-    static Metric FindMetric(Device device,string key)
+    // Names ignore case, spaces, punctuation and leading zeros, so "pump 1" is Pump-01 and "outdoor_temperature" is OutdoorTemperature.
+    // Models also copy the unit from the device list, as in "Temperature °C".
+    public static string Key(string name) =>
+        Regex.Replace(string.Concat(name.Where(char.IsLetterOrDigit)).ToLowerInvariant(),@"(?<!\d)0+(?=\d)","");
+    internal static Device FindDevice(Device[] devices,string id)
     {
-        var matches=device.Metrics.Where(m=>m.Id==key || m.Name.Equals(key,StringComparison.OrdinalIgnoreCase)).ToArray();
+        if(devices.FirstOrDefault(d=>d.Id==id) is { } exact) return exact;
+        var matches=devices.Where(d=>Key(d.Id)==Key(id)).ToArray();
+        return matches.Length==1 ? matches[0] :
+            throw new KeyNotFoundException($"Device '{id}' is not registered. Devices: {string.Join(", ",devices.Take(20).Select(d=>d.Id))}.");
+    }
+    static Metric[] Matches(Device device,string key)
+    {
+        var exact=device.Metrics.Where(m=>m.Id==key || m.Name.Equals(key,StringComparison.OrdinalIgnoreCase)).ToArray();
+        return exact.Length>0 ? exact : device.Metrics.Where(m=>Key(key)==Key(m.Name) || Key(key)==Key(m.Name+m.Unit)).ToArray();
+    }
+    internal static Metric FindMetric(Device device,string key)
+    {
+        var matches=Matches(device,key);
         return matches.Length switch {
-            1=>matches[0],0=>throw new KeyNotFoundException("Metric not registered for this device."),
+            1=>matches[0],
+            0=>throw new KeyNotFoundException($"Metric '{key}' is not registered for {device.Id}. Metrics: {string.Join(", ",device.Metrics.Select(m=>m.Name))}."),
             _=>throw new ArgumentException("Metric name is ambiguous. Use its permanent ID.")
+        };
+    }
+    static Device OnlyDeviceWith(Device[] devices,string metric)
+    {
+        var matches=devices.Where(d=>Matches(d,metric).Length>0).ToArray();
+        return matches.Length switch {
+            1=>matches[0],
+            0=>throw new KeyNotFoundException($"Metric '{metric}' is not registered. Metrics: {string.Join(", ",devices.SelectMany(d=>d.Metrics).Select(m=>m.Name).Distinct().Take(40))}."),
+            _=>throw new ArgumentException($"Select a device for {metric}: {string.Join(", ",matches.Select(d=>d.Id))}.")
         };
     }
 
     public async Task<LiveContext.Reading[]> Latest(string? device,string? metric,CancellationToken ct)
     {
         var inventory=await Inventory(ct);
-        Device? selected=device is null ? null : FindDevice(inventory,device);
-        Metric? definition=metric is null ? null : selected is null ?
-            throw new ArgumentException("Select a device when selecting a metric.") : FindMetric(selected,metric);
+        Device? selected=device is not null ? FindDevice(inventory,device) : metric is not null ? OnlyDeviceWith(inventory,metric) : null;
+        Metric? definition=metric is null ? null : FindMetric(selected!,metric);
         if(selected is null) return await LiveContext.Latest(inventory,database,ct);
         return await LiveContext.Latest([definition is null ? selected : selected with { Metrics=[definition] }],database,ct);
     }
@@ -97,28 +124,42 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
         cmd.Parameters.AddWithValue(window.ToUtc);
         return cmd;
     }
-    const string MetricSource="""
-        FROM readings r JOIN metric_catalog c USING(node,device,metric)
+    static string MetricSource(string origin)=>$"""
+        FROM {(origin==HistoryOrigin ? "(SELECT *,'history' AS origin FROM simulated_history)" : "readings")} r
+        JOIN metric_catalog c USING(node,device,metric)
         WHERE r.node=$1 AND r.device=$2 AND c.registry_id=$3 AND r.origin=$4
         """;
-    const string Source=MetricSource+" AND r.time >= $5 AND r.time < $6";
+    static string Source(string origin)=>MetricSource(origin)+" AND r.time >= $5 AND r.time < $6";
+    internal static int Interval(Device device,string origin)=>origin==HistoryOrigin ? HistoryIntervalSeconds : Math.Max(1,device.PollIntervalSeconds);
 
-    public async Task<Window?> SeedWindow(string device,string metric,CancellationToken ct)
+    static async Task<NpgsqlDataReader> Execute(NpgsqlCommand cmd,string origin,CancellationToken ct)
     {
+        try { return await cmd.ExecuteReaderAsync(ct); }
+        catch(PostgresException e) when(e.SqlState==PostgresErrorCodes.UndefinedTable && origin==HistoryOrigin)
+        { throw new ArgumentException("No generated history. Run scripts/Seed-LabHistory.ps1 first."); }
+    }
+
+    // The available range of generated data, for the Data Explorer.
+    public async Task<Window?> SeedWindow(string device,string metric,CancellationToken ct,string origin="seed")
+    {
+        if(origin is not ("seed" or HistoryOrigin)) throw new ArgumentException("Origin must be seed or history.");
         var d=FindDevice(await Inventory(ct),device);
         var m=FindMetric(d,metric);
         await using var db=new NpgsqlConnection(database);
         await db.OpenAsync(ct);
-        await using var cmd=new NpgsqlCommand("SELECT min(r.time),max(r.time) "+MetricSource+" AND r.time < now()",db) {CommandTimeout=5};
+        await using var cmd=new NpgsqlCommand("SELECT min(r.time),max(r.time) "+MetricSource(origin)+" AND r.time < now()",db) {CommandTimeout=5};
         cmd.Parameters.AddWithValue(Node);
         cmd.Parameters.AddWithValue(d.Id);
         cmd.Parameters.AddWithValue(m.Id);
-        cmd.Parameters.AddWithValue("seed");
-        await using var row=await cmd.ExecuteReaderAsync(ct);
+        cmd.Parameters.AddWithValue(origin);
+        await using var row=await Execute(cmd,origin,ct);
         if(!await row.ReadAsync(ct) || row.IsDBNull(0)) return null;
-        var end=row.GetDateTime(1).AddSeconds(Math.Max(1,d.PollIntervalSeconds));
+        var start=row.GetDateTime(0);
+        var end=row.GetDateTime(1).AddSeconds(Interval(d,origin));
         var now=DateTime.UtcNow;
-        return new Window(row.GetDateTime(0),end>now ? now : end,"seed");
+        if(end>now) end=now;
+        var earliest=end.AddDays(-366);
+        return new Window(start<earliest ? earliest : start,end,origin);
     }
 
     public async Task<DeviceObservation[]> RecentDevice(Device device,IReadOnlyDictionary<string,string> signals,
@@ -167,10 +208,10 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
         await using var db=new NpgsqlConnection(database);
         await db.OpenAsync(ct);
         var availability=receivedBy.HasValue ? " AND r.received_at <= $8" : "";
-        await using var cmd=Command(db,"SELECT r.time,r.received_at,r.value,r.quality "+Source+availability+" ORDER BY r.time LIMIT $7",d,m,window);
+        await using var cmd=Command(db,"SELECT r.time,r.received_at,r.value,r.quality "+Source(window.Origin)+availability+" ORDER BY r.time LIMIT $7",d,m,window);
         cmd.Parameters.AddWithValue(limit+1);
         if(receivedBy is { } cutoff)cmd.Parameters.AddWithValue(cutoff);
-        using var rows=await cmd.ExecuteReaderAsync(ct);
+        using var rows=await Execute(cmd,window.Origin,ct);
         var observations=new List<Observation>();
         while(await rows.ReadAsync(ct))
         {
@@ -208,7 +249,7 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
         var d=FindDevice(await Inventory(ct),device);
         return await Summarize(d,FindMetric(d,metric),window,ct);
     }
-    async Task<Summary> Summarize(Device d,Metric m,Window window,CancellationToken ct)
+    internal async Task<Summary> Summarize(Device d,Metric m,Window window,CancellationToken ct)
     {
         await using var db=new NpgsqlConnection(database);
         await db.OpenAsync(ct);
@@ -217,7 +258,7 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
                 SELECT r.time,r.value,
                   r.quality='good' AND r.value IS NOT NULL AND
                   r.value NOT IN ('NaN'::float8,'Infinity'::float8,'-Infinity'::float8) AS valid
-            """+"\n"+Source+"\n"+"""
+            """+"\n"+Source(window.Origin)+"\n"+"""
             )
             SELECT count(*),count(*) FILTER(WHERE valid),
               min(value) FILTER(WHERE valid),max(value) FILTER(WHERE valid),avg(value) FILTER(WHERE valid),
@@ -227,28 +268,29 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
               count(DISTINCT floor(extract(epoch FROM (time-$5))/$7))
             FROM samples
             """,d,m,window);
-        cmd.Parameters.AddWithValue(Math.Max(1,d.PollIntervalSeconds));
-        using var row=await cmd.ExecuteReaderAsync(ct);
+        cmd.Parameters.AddWithValue(Interval(d,window.Origin));
+        using var row=await Execute(cmd,window.Origin,ct);
         await row.ReadAsync(ct);
         double? Number(int i)=>row.IsDBNull(i)?null:row.GetDouble(i);
         var total=row.GetInt64(0);
         var valid=row.GetInt64(1);
         var first=Number(5);
         var last=Number(6);
-        long expected=(long)Math.Ceiling((window.ToUtc-window.FromUtc).TotalSeconds/Math.Max(1,d.PollIntervalSeconds));
+        long expected=(long)Math.Ceiling((window.ToUtc-window.FromUtc).TotalSeconds/Interval(d,window.Origin));
         var occupied=row.GetInt64(9);
         return new(Node,d.Id,m.Id,m.Name,m.Unit,window,total,valid,total-valid,expected,occupied,Math.Max(0,expected-occupied),
             Math.Round(100d*occupied/expected,2),Number(2),Number(3),Number(4),first,last,
             first.HasValue && last.HasValue ? last-first : null,row.IsDBNull(7)?null:row.GetDateTime(7),row.IsDBNull(8)?null:row.GetDateTime(8),
+            window.Origin==HistoryOrigin ? "Generated history with one snapshot every 15 minutes. Coverage counts occupied 15-minute slots. Average is sample-weighted over good finite readings." :
             "Coverage counts occupied polling slots, including bad readings. Missing slots are estimated using the current registry polling interval; historical interval changes are unknown. Average is sample-weighted over good finite readings.");
     }
 
     public async Task<object> Compare(string[] devices,string metric,Window window,CancellationToken ct)
     {
-        if(devices.Length is <2 or >8 || devices.Distinct().Count()!=devices.Length)
-            throw new ArgumentException("Select 2–8 distinct devices.");
+        if(devices.Length is <2 or >8) throw new ArgumentException("Select 2–8 distinct devices.");
         var inventory=await Inventory(ct);
         var definitions=devices.Select(id=>FindDevice(inventory,id)).Select(d=>(Device:d,Metric:FindMetric(d,metric))).ToArray();
+        if(definitions.DistinctBy(x=>x.Device.Id).Count()!=devices.Length) throw new ArgumentException("Select 2–8 distinct devices.");
         if(definitions.Select(x=>(x.Metric.Unit,x.Metric.Register is "coil" or "discrete")).Distinct().Count()!=1)
             throw new ArgumentException("Comparison requires the same units and metric kind.");
         var results=new List<Summary>();

@@ -8,7 +8,7 @@ using Microsoft.Data.Sqlite;
 
 if (args is ["--simulation-only"]) { SimulationChecks.Run(); return; }
 if (args is ["--device-summary-only"]) { DeviceSummaryChecks.Run(); return; }
-if (args is ["--telemetry-only"]) { await TelemetryChecks.Run(); return; }
+if (args is ["--telemetry-only"]) { await TelemetryChecks.Run(); await AnalysisSqlChecks.Run(); return; }
 
 if (args is ["--deployment-only"])
 {

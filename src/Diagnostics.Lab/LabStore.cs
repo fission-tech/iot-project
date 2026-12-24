@@ -10,6 +10,9 @@ sealed partial class LabStore(string path)
     {
         var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path }.ToString());
         db.Open();
+        // The monitor, the model loop and the browser write to the same file. Wait for a lock instead of failing.
+        using var wait = Command(db, "PRAGMA busy_timeout=5000");
+        wait.ExecuteNonQuery();
         return db;
     }
 

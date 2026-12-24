@@ -23,7 +23,7 @@ static class DataApi
                     case "devices": result=new {node=TelemetryQueries.Node,devices=await data.Inventory(ct)}; break;
                     case "status": result=await data.Status(ct); break;
                     case "seed-window":
-                        result=new {window=await data.SeedWindow(Required("device"),Required("metric"),ct)}; break;
+                        result=new {window=await data.SeedWindow(Required("device"),Required("metric"),ct,Optional("origin")??"seed")}; break;
                     case "latest":
                         if(Optional("origin") is { } origin && origin!="mqtt") throw new ArgumentException("Latest readings use mqtt origin.");
                         result=new {node=TelemetryQueries.Node,origin="mqtt",

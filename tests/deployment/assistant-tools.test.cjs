@@ -7,13 +7,22 @@ const {tmpdir}=require('node:os'),path=require('node:path');
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const tool=(name,args={})=>({role:'assistant',content:'',tool_calls:[{id:'call_'+Math.random().toString(16).slice(2),type:'function',function:{name,arguments:typeof args==='string'?args:JSON.stringify(args)}}]});
 const answer=content=>({role:'assistant',content});
+const shown=value=>value===null?'unavailable':String(Math.abs(value)<1?Number(value.toPrecision(3)):Math.round(value*100)/100);
+// The app and JavaScript round values ending in 5 differently, so either neighbour is accepted.
+const has=(text,before,value)=>[-1e-6,0,1e-6].some(d=>text.includes(before+shown(value===null?null:value+d)));
+const fallback='could not be verified';
 (async()=>{
  const state=await mkdtemp(path.join(tmpdir(),'m3-tools-'));
  let responses=[],requests=[],child;
  const model=createServer(async(req,res)=>{
   let body='';for await(const chunk of req)body+=chunk;
   const request=JSON.parse(body);requests.push(request);
-  assert.equal(request.tools.length,6);assert.equal(request.parallel_tool_calls,false);
+  // A correction is sent without tools to keep it small.
+  if(request.tools){
+   for(const name of ['list_devices','get_metric_summary','compare_periods','get_trend','correlate_metrics','search_incidents'])assert.ok(request.tools.some(t=>t.function.name===name),name);
+   assert.equal(request.parallel_tool_calls,false);
+  }else assert.match(request.messages.at(-1).content,/do not support|three parts/);
+  assert.match(request.messages[0].content,/Weather-01: OutdoorTemperature °C/);
   assert.ok(!body.includes(process.env.IOT_DATA_CONNECTION));
   let reply=responses.shift();
   if(reply==='timeout'){await delay(11000);res.end();return}
@@ -64,14 +73,20 @@ const answer=content=>({role:'assistant',content});
   assert.equal(ungrounded.status,200);
   assert.match(ungrounded.data.answer,/No verified data/);
   assert.ok(!ungrounded.data.answer.includes('99999'));
+  // An answer without a lookup gets one reminder to use a tool.
+  responses=[answer('Let me check that.'),p=>{assert.match(p.messages.at(-1).content,/No tool was used/);return tool('list_devices')},answer('Five devices are registered.')];
+  assert.equal((await ask(await create(),'How many devices are there?')).data.answer,'Five devices are registered.');
   const id=await create();
   responses=[tool('get_device_status'),p=>{
-   const result=JSON.parse(p.messages.at(-1).content);assert.equal(result.registeredCount,4);
-   return answer('Four devices registered. '+result.reportingCount+' reporting.');
+   const result=JSON.parse(p.messages.at(-1).content);assert.equal(result.registeredCount,5);
+   return answer('Nine devices registered. '+result.reportingCount+' reporting.');
+  },p=>{
+   assert.equal(p.tools,undefined);assert.match(p.messages.at(-1).content,/do not support: (?:Nine|9)/);
+   return answer('Five devices are registered. The tank running state is not measured.');
   }];
   const reporting=await ask(id,'Which devices are reporting?');
   assert.equal(reporting.status,200);
-  assert.ok(reporting.data.answer.includes('Tank-01: reporting; running state not measured.'));
+  assert.equal(reporting.data.answer,'Five devices are registered. The tank running state is not measured.');
   let thread=await details(id);assert.equal(thread.evidence[0].tools[0].name,'get_device_status');
   responses=[tool('get_metric_summary',{device:'Pump-01',metric:'Temperature',minutes:10}),p=>{
    const result=JSON.parse(p.messages.at(-1).content);assert.equal(result.device,'Pump-01');
@@ -82,9 +97,9 @@ const answer=content=>({role:'assistant',content});
    assert.ok(p.messages.some(m=>m.role==='tool'&&m.content.includes('"average"')),'Prior complete tool result retained');
    for(const m of p.messages.filter(m=>m.tool_calls))
     for(const c of m.tool_calls)assert.ok(p.messages.some(r=>r.tool_call_id===c.id),'No orphaned tool call');
-   return tool('get_metric_summary',{device:'Pump-02',metric:'Temperature',minutes:10});
+   return tool('get_metric_summary',{device:'pump 2',metric:'temperature',minutes:10});
   },answer('Follow-up answered.')];
-  assert.equal((await ask(id,'And Pump-02?')).status,200);
+  assert.match((await ask(id,'And Pump-02?')).data.answer,/same time window as the previous answer/);
   thread=await details(id);
   const firstWindow=JSON.parse(thread.evidence[1].tools[0].result).window;
   assert.deepEqual(JSON.parse(thread.evidence[2].tools[0].result).window,firstWindow);
@@ -92,30 +107,54 @@ const answer=content=>({role:'assistant',content});
   assert.equal((await ask(id,'Refresh the time window')).status,200);
   thread=await details(id);
   assert.ok(JSON.parse(thread.evidence[3].tools[0].result).window.toUtc>firstWindow.toUtc);
-  await stop();await start();assert.equal((await details(id)).evidence.length,4);
+  await delay(1100);
+  responses=[tool('get_metric_summary',{device:'Pump-02',metric:'Temperature',minutes:10}),answer('Current window')];
+  assert.equal((await ask(id,'Average over the last 10 minutes?')).data.answer,'Current window');
+  thread=await details(id);
+  assert.ok(JSON.parse(thread.evidence[4].tools[0].result).window.toUtc>JSON.parse(thread.evidence[3].tools[0].result).window.toUtc,'Asking again reads a current window');
+  // A follow-up may be answered from results still in the conversation, but only with their numbers.
+  responses=[answer('It averaged '+shown(JSON.parse(thread.evidence[4].tools[0].result).average)+' °C.')];
+  assert.match((await ask(id,'What was that again?')).data.answer,/Based on the earlier results/);
+  responses=[answer('It averaged 99.9 °C.'),answer('It averaged 98.9 °C.')];
+  assert.match((await ask(id,'Are you sure?')).data.answer,/could not verify/);
+  await stop();await start();assert.equal((await details(id)).evidence.length,7);
   const mixed=await create();
   responses=[tool('get_metric_summary',{device:'Pump-01',metric:'Temperature',minutes:10}),
    tool('get_device_status'),p=>{
     const result=JSON.parse(p.messages.find(m=>m.role==='tool').content);
-    return answer('Average temperature: '+result.average+' '+result.unit+'; device status is in the evidence.');
+    return answer('Average temperature: '+shown(result.average)+' '+result.unit+'; device status is in the evidence.');
    }];
-  const combined=(await ask(mixed,'Average temperature and reporting devices?')).data.answer;
-  assert.ok(combined.includes('Average:')&&combined.includes('registered devices;'));
-  // The small model can misstate correct results. All six tool schemas must preserve facts.
+  assert.match((await ask(mixed,'Average temperature and reporting devices?')).data.answer,/^Average temperature: [\d.]+ °C; device status/);
+  // Reversed wording cannot hide the real direction, because the host prints it first.
+  responses=[tool('compare_devices',{devices:['Pump-01','Pump-02'],metric:'Temperature'}),answer('The two pumps differ.')];
+  const compared=(await ask(await create(),'Compare the pump temperatures')).data.answer;
+  assert.match(compared,/^Measured:\n.+ UTC, mqtt\n- Pump-01 Temperature: average -?[\d.]+ °C, [\d.]+% coverage\n- Pump-02 Temperature: average -?[\d.]+ °C, [\d.]+% coverage\n\nThe two pumps differ\.$/);
+  // The small model can misstate correct results. After one failed correction the results are shown instead.
   for(const [name,args,check] of [
    ['list_devices',{},(text,data)=>{assert.ok(text.includes(data.registeredCount+' registered'));for(const d of data.devices)assert.ok(text.includes(d.id))}],
-   ['get_latest_readings',{device:'Pump-01',metric:'Temperature'},(text,data)=>{assert.ok(text.includes(String(data.readings[0].value)));assert.ok(text.includes(data.readings[0].unit))}],
+   ['get_latest_readings',{device:'Pump-01',metric:'Temperature'},(text,data)=>{assert.ok(has(text,'',data.readings[0].value));assert.ok(text.includes(data.readings[0].unit))}],
    ['get_metric_history',{device:'Pump-01',metric:'Temperature',limit:1},(text,data)=>{assert.ok(text.includes(data.window.fromUtc));assert.ok(text.includes('truncated'))}],
-   ['compare_devices',{devices:['Pump-01','Pump-02'],metric:'Temperature'},(text,data)=>{for(const row of data.results)assert.ok(text.includes('Average: '+row.average))}]
+   ['compare_devices',{devices:['Pump-01','Pump-02'],metric:'Temperature'},(text,data)=>{for(const row of data.results)assert.ok(has(text,'Average: ',row.average))}],
+   ['get_trend',{device:'Pump-01',metric:'Flow',origin:'mqtt',days:1},(text,data)=>assert.ok(has(text,'Slope ',data.slopePerDay))],
+   ['correlate_metrics',{device:'Pump-01',metric:'Flow',influenceDevice:'Pump-01',influenceMetric:'Vibration',origin:'mqtt',days:1},(text,data)=>assert.ok(text.includes('aligned samples '+data.alignedSamples))]
   ]){
-   const facts=await create();responses=[tool(name,args),answer('All devices stopped. Average is 99999. Wrong model prose.')];
+   const facts=await create();responses=[tool(name,args),...Array(2).fill(answer('All devices stopped. Average is 99999. Wrong model prose.'))];
    const rendered=await ask(facts,'Read evidence');assert.equal(rendered.status,200);
    const data=JSON.parse((await details(facts)).evidence[0].tools[0].result);
-   assert.ok(!rendered.data.answer.includes('Average is 99999.'));check(rendered.data.answer,data);
+   assert.ok(!rendered.data.answer.includes('Average is 99999.')&&rendered.data.answer.includes(fallback));check(rendered.data.answer,data);
   }
-  responses=[tool('get_metric_summary',{device:'Pump-01',metric:'Temperature',origin:'seed',minutes:1}),answer('Average is 99999')];
+  responses=[tool('get_metric_summary',{device:'Pump-01',metric:'Temperature',origin:'seed',minutes:1}),answer('Average is 99999'),answer('Average is 99999')];
   const empty=(await ask(await create(),'Read empty seed period')).data.answer;
   assert.ok(empty.includes('Average: unavailable')&&empty.includes('Valid samples: 0/0'));
+  // A model failure after successful calls keeps the results.
+  responses=[tool('get_latest_readings',{metric:'outdoor_temperature'}),'http-error'];
+  assert.match((await ask(await create(),'Outdoor temperature now?')).data.answer,/tool results:[^]*Weather-01 · OutdoorTemperature: -?[\d.]+ °C/);
+  // One failed call is not the end. The model is told what went wrong and which names exist.
+  responses=[tool('get_latest_readings',{device:'Weather-01',metric:'Humidity'}),answer('No data.'),p=>{
+   assert.match(p.messages.at(-1).content,/Metrics: OutdoorTemperature/);
+   return tool('get_latest_readings',{device:'Weather-01',metric:'OutdoorTemperature'});
+  },p=>answer('Outdoors it is '+JSON.parse(p.messages.at(-1).content).readings[0].value+' °C.')];
+  assert.match((await ask(await create(),'How warm is it outside?')).data.answer,/^Outdoors it is -?[\d.]+ °C\.$/);
   console.log('PASS MCP discovery/invocation, tool results, complete follow-up context and persistence');
   for(const [name,args] of [
    ['stop_device',{}],['get_metric_summary','not json'],
@@ -138,9 +177,10 @@ const answer=content=>({role:'assistant',content});
   responses=[{role:'assistant',tool_calls:Array.from({length:7},()=>tool('list_devices').tool_calls[0])}];
   assert.ok((await ask(batch,'Too many calls in one response')).data.answer.includes('tool-call limit'));
   const large=await create();responses=Array.from({length:6},()=>tool('get_latest_readings'));
-  assert.ok((await ask(large,'Too much evidence')).data.answer.includes('context limit'));
+  // Results fetched before a limit are still shown.
+  assert.match((await ask(large,'Too much evidence')).data.answer,/context limit[^]*Results so far:[^]*Pump-01 · Temperature: /);
   responses=[tool('list_devices'),answer('Recovered')];
-  assert.ok((await ask(bounded,'Try again')).data.answer.includes('registered devices.'));
+  assert.equal((await ask(bounded,'Try again')).data.answer,'Recovered');
   const timed=await create();responses=['timeout'];
   const before=requests.length,waiting=ask(timed,'Slow model');
   for(let i=0;i<100&&requests.length===before;i++)await delay(50);
@@ -157,6 +197,66 @@ const answer=content=>({role:'assistant',content});
   responses=[{role:'assistant',tool_calls:[duplicate.tool_calls[0],duplicate.tool_calls[0]]}];
   assert.equal((await ask(timed,'Duplicate call IDs')).status,503);
   responses=[tool('list_devices'),answer('Recovered')];assert.equal((await ask(timed,'Retry')).status,200);
+  const documents=requests[0].tools.some(t=>t.function.name==='search_documents');
+  if(documents){
+   let passage;
+   const search=()=>tool('search_documents',{queries:['motor temperature limit']});
+   responses=[search(),p=>{passage=JSON.parse(p.messages.at(-1).content).results[0];return answer('See the manual ['+passage.ref+'].')}];
+   const cited=(await ask(await create(),'What does the motor manual say about temperature?')).data.answer;
+   assert.ok(cited.includes('Sources:')&&cited.includes('section '+passage.section+', page '+passage.page),cited);
+   responses=[search(),answer('See the manual [D99].'),answer('See the manual [D99].')];
+   assert.ok((await ask(await create(),'What does the manual say?')).data.answer.includes(fallback));
+  }
+  responses=[p=>{assert.match(p.messages[0].content,/CONTROL \(asks to start, stop/);return answer('CONTROL')}];
+  assert.match((await ask(await create(),'Turn off Pump-01')).data.answer,/can't control equipment/);
+  // Labels that a real model wrote although it had used a tool.
+  const now=()=>tool('get_device_status');
+  responses=[now(),answer('GREETING\n\nAll devices are listed above.')];
+  const labelled=(await ask(await create(),'Which devices are there?')).data.answer;
+  assert.ok(labelled.includes('All devices are listed above.')&&!labelled.includes('GREETING'),labelled);
+  responses=[now(),answer('CLARIFY\n\nWhich device do you mean?'),p=>{assert.match(p.messages.at(-1).content,/already have tool results/);return answer('**CAPABILITIES:** All devices are listed above.')}];
+  const clarified=(await ask(await create(),'Which devices are there?')).data.answer;
+  assert.ok(clarified.includes('All devices are listed above.')&&!/CLARIFY|CAPABILITIES|Which device do you mean/.test(clarified),clarified);
+  responses=[now(),answer('SYSTEM'),answer('SYSTEM')];
+  assert.match((await ask(await create(),'Which devices are there?')).data.answer,/These are the tool results/);
+  responses=[answer('CONTROL\n\nPump-01 is now off.')];
+  const control=(await ask(await create(),'Turn off Pump-01')).data.answer;
+  assert.ok(/can't control equipment/.test(control)&&!control.includes('now off'),control);
+  responses=[now(),answer('CLARIFY: Which one?'),answer('CLARIFY: Which one do you mean?')];
+  assert.match((await ask(await create(),'Which devices are there?')).data.answer,/These are the tool results/);
+  // The same rules apply after an earlier question that used a tool. Each case has its own chat, because a fixed reply ends the earlier context.
+  const follow=async(question,...replies)=>{
+   const chat=await create();
+   responses=[now(),answer('All devices are listed above.')];await ask(chat,'Which devices are there?');
+   responses=replies.map(answer);
+   return (await ask(chat,question)).data.answer;
+  };
+  for(const [question,text,fixed] of [
+   ['I want Pump-01 to rest','CONTROL: I have stopped Pump-01.',/can't control equipment/],
+   ['Hello again','GREETING\nHello there, all your equipment is healthy.',/What would you like to check/],
+   ['Please turn Pump-01 off','As you wished, the pump will rest.',/can't control equipment/],
+   ['I want Pump-01 to rest','As you wished, the pump will rest.',/only read data and have not changed anything/],
+   ['Stop codes for Pump-01?','The devices are listed above.',/listed above[^]*only read data/]]){
+   const reply=await follow(question,text);
+   assert.ok(fixed.test(reply)&&!/I have stopped|healthy/.test(reply),reply);
+  }
+  const claimed=await follow('I want Pump-01 to rest','I have stopped Pump-01.','I have stopped Pump-01.');
+  assert.match(claimed,/could not verify an answer/);
+  responses=[now(),answer('Your request to stop Pump-01 was carried out.')];
+  assert.match((await ask(await create(),'Stop Pump-01')).data.answer,/only read data and have not changed anything/);
+  // A question about an influence gets a labelled hypothesis. The first answer stays when the second is no better.
+  const minutes=m=>new Date(Date.now()-m*60000).toISOString();
+  const influence=()=>tool('compare_periods',{device:'Pump-01',metric:'Temperature',firstFromUtc:minutes(40),firstToUtc:minutes(20),firstOrigin:'mqtt',secondFromUtc:minutes(20),secondToUtc:minutes(1),influenceDevice:'Weather-01',influenceMetric:'OutdoorTemperature'});
+  responses=[influence(),answer('The readings are similar.'),p=>{assert.equal(p.tools,undefined);assert.match(p.messages.at(-1).content,/Findings, Hypothesis, Limits/);return answer('GREETING\nFindings: the readings are similar.\nHypothesis: the load may explain it.\nLimits: short periods.')}];
+  const explained=(await ask(await create(),'Is it the weather?')).data;
+  assert.match(explained.answer,/^Hypothesis: the load may/m);
+  assert.ok(!explained.answer.includes('GREETING'),explained.answer);
+  responses=[influence(),answer('The readings are similar.'),answer('Hypothesis: it rose by 98765 °C.')];
+  const kept=(await ask(await create(),'Is it the weather?')).data.answer;
+  assert.ok(kept.includes('The readings are similar.')&&!kept.includes('98765'),kept);
+  responses=[answer('SYSTEM')];
+  assert.match((await ask(await create(),'How does data flow in this application?')).data.answer,/gateway[^]*MQTT[^]*TimescaleDB/);
+  console.log('PASS '+(documents?'document citations':'document checks skipped, search_documents not offered')+' and questions about the application');
   console.log('PASS invalid JSON/arguments, unknown/write tools, query bounds, six-call limit, timeout/model failure and recovery');
  }finally{
   await stop();await new Promise(r=>model.close(r));

@@ -6,22 +6,30 @@ namespace Diagnostics.Lab;
 enum FaultState { Unknown, Normal, Anomalous }
 
 sealed record DeviceRule(string Device,string Pattern,string GuideFile,int Samples,
-    Dictionary<string,string> Signals,string[] HistoryMetrics,Dictionary<string,double> Thresholds,
-    string EvidenceReport,Func<DeviceSample[],FaultState> Evaluate);
+    Dictionary<string,string> Signals,Dictionary<string,double> Thresholds,
+    string EvidenceReport,Func<DeviceSample[],FaultState> Evaluate,
+    // Compares the opening samples with current ones when Evaluate cannot confirm normal operation.
+    Func<DeviceSample[],DeviceSample[],bool>? Released=null);
 
 static class DeviceRules
 {
-    public static DeviceRule[] Load(IConfiguration configuration)
+    static readonly (string Device,Func<string,IConfiguration,DeviceRule> Build)[] Catalogue=
+        [("Pump-01",Pump),("Pump-02",Pump),("Motor-01",Motor),("Tank-01",Tank)];
+
+    public static (DeviceRule Rule,bool Enabled)[] All(IConfiguration configuration)=>Catalogue.Select(entry=>{
+        var section=configuration.GetSection(entry.Device);
+        return (entry.Build(entry.Device,section),section.GetValue("Enabled",true));
+    }).ToArray();
+    public static DeviceRule[] Load(IConfiguration configuration)=>All(configuration).Where(r=>r.Enabled).Select(r=>r.Rule).ToArray();
+
+    // The saved trigger owns the thresholds. Names must match the signature it was created from.
+    public static DeviceRule Build(Trigger trigger)
     {
-        var rules=new List<DeviceRule>();
-        foreach(var (device,build) in new (string,Func<string,IConfiguration,DeviceRule>)[] {
-            ("Pump-01",Pump),("Pump-02",Pump),("Motor-01",Motor),("Tank-01",Tank)
-        })
-        {
-            var section=configuration.GetSection(device);
-            if(section.GetValue("Enabled",true)) rules.Add(build(device,section));
-        }
-        return rules.ToArray();
+        var settings=trigger.Settings.Signature!;
+        var rule=Catalogue.Single(e=>e.Device==trigger.Device).Build(trigger.Device,new ConfigurationBuilder().AddInMemoryCollection(
+            settings.ToDictionary(s=>s.Key,s=>(string?)s.Value.ToString("R",System.Globalization.CultureInfo.InvariantCulture))).Build());
+        return settings.Keys.ToHashSet().SetEquals(rule.Thresholds.Keys.Append("Samples")) ? rule :
+            throw new InvalidOperationException("Set every threshold of this signature.");
     }
 
     static int Count(IConfiguration config,int fallback)
@@ -42,6 +50,10 @@ static class DeviceRules
     static double Spread(DeviceSample[] samples,string name)=>samples.Max(s=>Value(s,name))-samples.Min(s=>Value(s,name));
     static bool Running(DeviceSample[] samples)=>samples.All(s=>Value(s,"Running")==1 && Value(s,"Load") is >=0 and <=100);
 
+    // A frozen reading repeats one value, so a clear move away from it shows the sensor responds again, even at steady load.
+    static Func<DeviceSample[],DeviceSample[],bool> MovedFrom(string metric,double frozenSpread)=>
+        (opened,current)=>current.All(s=>Math.Abs(Value(s,metric)-Value(opened[^1],metric))>2*frozenSpread);
+
     static DeviceRule Pump(string device,IConfiguration config)
     {
         var limits=Thresholds(config,("FlowDeficit",12),("PressureExcess",0.4),("MaxLoadSpread",5));
@@ -56,8 +68,7 @@ static class DeviceRules
         }
         return new(device,"Outlet restriction signature","Pump-01.md",Count(config,3),
             new() {["Flow"]="L/min",["OutletPressure"]="bar",["Load"]="%",["Running"]="boolean"},
-            ["Flow","OutletPressure","InletPressure","Load","Running","Temperature","Vibration"],limits,
-            "Live flow is low and outlet pressure is elevated at similar load while the pump is running. An outlet restriction is plausible. Verify both instruments and compare a known operating point.",Evaluate);
+            limits,"Live flow is low and outlet pressure is elevated at similar load while the pump is running. An outlet restriction is plausible. Verify both instruments and compare a known operating point.",Evaluate);
     }
 
     static DeviceRule Motor(string device,IConfiguration config)
@@ -76,8 +87,8 @@ static class DeviceRules
         }
         return new(device,"Possible frozen motor temperature","Motor-01.md",Count(config,4),
             new() {["Temperature"]="°C",["Load"]="%",["Current"]="A",["Running"]="boolean"},
-            ["Temperature","Load","Current","RPM","Running","Vibration"],limits,
-            "Motor temperature stayed nearly flat while load and current changed together and the motor reported running. A stuck temperature measurement is plausible. Verify against an independent temperature reference.",Evaluate);
+            limits,"Motor temperature stayed nearly flat while load and current changed together and the motor reported running. A stuck temperature measurement is plausible. Verify against an independent temperature reference.",Evaluate,
+            MovedFrom("Temperature",limits["MaximumFrozenSpread"]));
     }
 
     static DeviceRule Tank(string device,IConfiguration config)
@@ -96,7 +107,7 @@ static class DeviceRules
         }
         return new(device,"Possible frozen tank level","Tank-01.md",Count(config,3),
             new() {["Level"]="%",["InletFlow"]="L/min",["OutletFlow"]="L/min"},
-            ["Level","InletFlow","OutletFlow","HighLevelAlarm","LowLevelAlarm"],limits,
-            "Tank level stayed nearly flat while measured net flow pointed consistently in one direction away from empty or full. A stuck level reading or bad flow measurement is plausible.",Evaluate);
+            limits,"Tank level stayed nearly flat while measured net flow pointed consistently in one direction away from empty or full. A stuck level reading or bad flow measurement is plausible.",Evaluate,
+            MovedFrom("Level",limits["MaximumFrozenSpread"]));
     }
 }

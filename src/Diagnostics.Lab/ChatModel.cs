@@ -54,7 +54,10 @@ sealed class ChatModel
         if (apiKey is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         using var response = await http.SendAsync(request, ct);
         if (IsCloud && response.StatusCode == HttpStatusCode.TooManyRequests)
-            throw new GroqRequestException(429, "Groq rate limit or free quota reached. Retry later.");
+        {
+            var wait = response.Headers.RetryAfter?.Delta;
+            throw new GroqRequestException(429, "Groq rate limit or free quota reached. "+(wait is { TotalMinutes: > 1 } w ? $"Try again in about {Math.Ceiling(w.TotalMinutes):0} minutes." : "Retry later."), wait);
+        }
         if (IsCloud && response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             throw new GroqRequestException(503, "Groq rejected the assistant credentials or model access. Check the server configuration.");
         response.EnsureSuccessStatusCode();
@@ -77,7 +80,8 @@ sealed class ChatModel
     }
 }
 
-sealed class GroqRequestException(int status, string message) : Exception(message)
+sealed class GroqRequestException(int status, string message, TimeSpan? retryAfter = null) : Exception(message)
 {
+    public TimeSpan? RetryAfter { get; } = retryAfter;
     public int Status { get; } = status;
 }

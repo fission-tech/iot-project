@@ -21,8 +21,8 @@ async function run(){
  const normal={load:50,running:true,scenario:'normal',severity:70,seed:42};
  let browser;
  try{
-  assert.equal(initial.length,4);
-  assert.equal(initial.flatMap(x=>x.metrics).length,25);
+  assert.equal(initial.length,5);
+  assert.equal(initial.flatMap(x=>x.metrics).length,26);
   const invalid=await fetch(base+'/api/simulation/Pump-01',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...normal,load:101})});
   assert.equal(invalid.status,400);
   assert.deepEqual((await pump()).settings,initial[0].settings);
@@ -32,7 +32,7 @@ async function run(){
   const page=await browser.newPage();
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(base);await page.waitForSelector('article');
-  assert.equal(await page.locator('article').count(),4);
+  assert.equal(await page.locator('article').count(),5);
   await page.locator('#Pump-01 select[name=scenario]').selectOption('frozen-sensor');
   await page.locator('#Pump-01 input[name=load]').fill('85');
   await page.locator('#Pump-01 button').first().click();

@@ -34,6 +34,8 @@ async function check() {
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   try {
     const page = await browser.newPage();
+    // Other triggers and the scout can add incidents for other devices.
+    const card = id => page.locator('article').filter({ hasText: 'Pump-01 · Incident ' + id + ' ' });
     await page.goto(base);
     await page.getByRole('heading', { name: 'Live device investigations' }).waitFor();
     await set(normal);
@@ -48,14 +50,14 @@ async function check() {
       34 + 0.56 * sample.Load - sample.Flow >= 12 &&
       sample.OutletPressure - (1.2 + 0.05 * sample.Load) >= 0.4));
     assert.deepEqual(first.evidence.previousReviews, []);
-    await page.getByText(/^Investigation evidence \(/).waitFor();
+    await card(first.id).getByText(/^Investigation evidence \(/).waitFor();
     await request(base + '/api/pump-incidents/' + first.id + '/review', 'POST',
       { decision: 'approved', expectedModelDraft: false }, 409);
     await delay(10000);
     assert.equal((await incidents()).length, 1, 'A sustained fault should keep one incident.');
     const note = 'Check outlet pressure against an independent gauge before confirming a restriction.';
-    await page.getByLabel('Review notes').fill(note);
-    await page.getByRole('button', { name: 'Save correction' }).click();
+    await card(first.id).getByLabel('Review notes').fill(note);
+    await card(first.id).getByRole('button', { name: 'Save correction' }).click();
     await until(async () => (await incidents()).find(incident => incident.id === first.id && incident.note === note));
     await request(base + '/api/pump-incidents/' + first.id + '/review', 'POST',
       { decision: 'approved', expectedModelDraft: true }, 409);
@@ -68,7 +70,7 @@ async function check() {
     assert.ok(second.evidence.tools.some(tool=>!tool.error));
     assert.deepEqual(second.evidence.previousReviews.map(review => [review.id, review.decision, review.note]),
       [[first.id, 'corrected', note]]);
-    await page.getByRole('button', { name: 'Approve report' }).click();
+    await card(second.id).getByRole('button', { name: 'Approve report' }).click();
     await until(async () => (await incidents()).find(incident => incident.id === second.id && incident.decision === 'approved'));
     console.log('PASS recovery, new report with prior correction in its evidence and browser approval.');
   } finally {

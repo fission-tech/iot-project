@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const {spawn} = require('node:child_process');
 const {once} = require('node:events');
-const {createServer} = require('node:http');
+const {createServer,get} = require('node:http');
 const {mkdtemp,rm} = require('node:fs/promises');
 const {tmpdir} = require('node:os');
 const path = require('node:path');
@@ -69,6 +69,8 @@ async function check() {
     const f=await api('chats/'+c2.id+'/messages',{text:'How likely is a pump stop?'});
     assert.match(f.answer,/2 of 7.*15 minutes/);
     assert.equal((await fetch(url+'/api/report/66/80')).status,400);
+    const foreign=await new Promise((resolve,reject)=>get(url+'/api/runs',{headers:{Host:'example.test'}},r=>{r.resume();resolve(r.statusCode)}).on('error',reject));
+    assert.equal(foreign,400,'Another host name is refused');
     console.log('PASS: cutoff, replay, acquisition gaps, abstention, manual retrieval, bounded lookup, forecast and saved chat.');
   } finally {
     await stop();

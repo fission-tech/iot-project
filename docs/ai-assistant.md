@@ -1,14 +1,14 @@
 # Milestone 3 — MCP and conversational tools
 
-The local assistant uses native model tool calls and the official MCP C# SDK over stdio. It reuses the data functions tested in Milestone 2. No device control, SQL execution, manual search or predictive tools are exposed.
+The local assistant uses native model tool calls and the official MCP C# SDK over stdio. It reuses the data functions tested in Milestone 2 and adds analysis tools for reasoned answers. No device control, SQL execution or predictive tools are exposed.
 
 ## Projects
 
 | Project | Purpose |
 | --- | --- |
 | Diagnostics.Lab | Existing UI and Agent Host. Calls the model, executes requested MCP tools, saves conversations and evidence. |
-| IoT.McpServer | Small stdio server exposing six read-only tools. |
-| IoT.Data | Shared inventory, status, latest/history queries and calculations, used by Data Explorer and MCP. |
+| IoT.McpServer | Small stdio server exposing read-only tools. |
+| IoT.Data | Shared inventory, status, latest/history queries, period comparison, trends, correlation and incident search, used by Data Explorer and MCP. |
 
 The Agent Host owns a short-lived MCP child process during each answer. It discovers tools, uses that connection for the turn and disposes it afterwards. This gives simple failure recovery. No additional container is required.
 
@@ -36,27 +36,27 @@ Set `GROQ_API_KEY` in the process or Windows user environment and run `./scripts
 
 ### Live device investigations
 
-The live assistant polls every five seconds by default. Detectors use consecutive, fresh, good-quality samples aligned by acquisition time. Historical MQTT samples, seed data and missing measurements do not qualify. Each device tracks its own incident and recovery.
+The live assistant checks its triggers every five seconds by default. Triggers are saved with the incidents and are created, edited, enabled and disabled in the browser. [Triggers, alerts and the scout](triggers.md) explains every type, the default set, outages and scheduled reviews. This section covers the built-in signatures and the investigation.
 
-| Device | Default trigger | Per-device settings under `Lab:Monitoring:Devices:<device>` |
+Signatures use consecutive, fresh, good-quality samples aligned by acquisition time. Historical MQTT samples, seed data and missing measurements do not qualify. Each device tracks its own incident and recovery.
+
+| Device | Default signature | Settings |
 | --- | --- | --- |
-| Pump-01, Pump-02 | Three running samples show flow at least 12 L/min below expected and outlet pressure at least 0.4 bar above expected at steady load. | `Enabled`, `Samples`, `FlowDeficit`, `PressureExcess`, `MaxLoadSpread` (5 percentage points) |
-| Motor-01 | Four running samples show temperature variation at most 0.2 °C as load changes by at least 15 percentage points and current changes at least 1 A in the same direction. | `Enabled`, `Samples`, `MaximumFrozenSpread`, `MinimumLoadChange`, `MinimumCurrentChange` |
-| Tank-01 | Three samples show level variation at most 0.3 percentage points while net flow stays at least 6 L/min in one direction and level stays away from empty and full. | `Enabled`, `Samples`, `MaximumFrozenSpread`, `MinimumNetFlow` |
+| Pump-01, Pump-02 | Three running samples show flow at least 12 L/min below expected and outlet pressure at least 0.4 bar above expected at steady load. | `Samples`, `FlowDeficit`, `PressureExcess`, `MaxLoadSpread` (5 percentage points) |
+| Motor-01 | Four running samples show temperature variation at most 0.2 °C as load changes by at least 15 percentage points and current changes at least 1 A in the same direction. | `Samples`, `MaximumFrozenSpread`, `MinimumLoadChange`, `MinimumCurrentChange` |
+| Tank-01 | Three samples show level variation at most 0.3 percentage points while net flow stays at least 6 L/min in one direction and level stays away from empty and full. | `Samples`, `MaximumFrozenSpread`, `MinimumNetFlow` |
 
-Set `Lab__Monitoring__PollSeconds` to 1–60 and per-device `Samples` to 3–12 in the launch environment. The Monitoring rules panel shows active rules and polling cadence. Changes are read at startup. This PowerShell example sets an 18 L/min trigger for Pump-02 and disables the tank rule.
+Change these under **Triggers**. `Samples` accepts 3–12. Settings under `Lab:Monitoring:Devices:<device>` in the launch environment only supply the first values, when the triggers are created. Set `Lab__Monitoring__PollSeconds` to 1–60 to change how often triggers are checked.
 
-```powershell
-Set-Item Env:Lab__Monitoring__Devices__Pump-02__FlowDeficit 18
-Set-Item Env:Lab__Monitoring__Devices__Tank-01__Enabled false
-./scripts/Start-DiagnosticsLab.ps1 -LocalTelemetry
-```
+A frozen motor or tank incident also closes once the reading moves clearly away from its frozen value, even if load or flow stays steady.
 
-The app saves trigger evidence first and queues model investigations one at a time. The model receives aligned readings and up to three recent reviews for the same device and fault pattern. It chooses up to three follow-up tools in a 45-second budget. It can read metrics before or through the trigger, inspect that device's recorded lifecycle events and gateway events, or read the matching simulated guide. The incident stores the tool arguments, results and durations. The host fixes the cutoff when the incident opens.
+The app saves trigger evidence first and runs model investigations one at a time, for every trigger type and any registered device. Pending work is saved with the incident. A failed investigation is retried after 1, 5, 15 and 60 minutes, then 3, 6 and 16 hours, including after a restart. After eight failures the card says so and keeps the trigger-based report. Reviewing an incident or disabling its trigger stops its investigation. The model receives the finding, up to 12 aligned readings and up to three recent reviews for the same device and trigger name. It chooses up to three follow-up tools in a 45-second budget. It can read any metric of the device before or through the trigger, compare a metric with its usual range at the same load and outdoor temperature, inspect recorded device and gateway events, or read the matching simulated guide. A gateway incident has events only. The incident stores the tool arguments, results and durations. The host fixes the cutoff when the incident opens.
 
-Open **Investigation evidence** to inspect the reads. If the model is unavailable, tool reads fail, or the investigation queue is full, the trigger-based report remains available. **Approve report** and **Save correction** record human review. Existing Pump-01 cases in `pump-incidents.db` are migrated with their IDs and reviews. All four devices use the same model client. An alternative model needs support for the tool-call protocol used by the client.
+Each model report states an outcome: likely fault, likely false alarm or inconclusive.
 
-For end-to-end verification, point `IOT_ASSISTANT_URL` at a live telemetry instance with fresh incident state and run `node tests/deployment/pump-monitor.test.cjs`. The check exercises a normal load change, restriction, recovery, feedback reuse and approval, then restores the simulator controls.
+Open **Investigation evidence** to inspect the reads. The trigger-based report remains available until a model report replaces it. **Approve report**, **Save correction** and **Reject report** record human review. A correction or rejection needs a reason. Later investigations of the same device and trigger name receive the reason, without the rejected or corrected text. Reviews of fictional past incidents are labelled as generated. Existing Pump-01 cases in `pump-incidents.db` are migrated with their IDs and reviews. All devices use the same model client. An alternative model needs support for the tool-call protocol used by the client.
+
+For end-to-end verification, point `IOT_ASSISTANT_URL` at a live telemetry instance with fresh incident state and run `node tests/deployment/pump-monitor.test.cjs`. The check exercises a normal load change, restriction, recovery, feedback reuse and approval, then restores the simulator controls. `tests/deployment/sensing-live.test.cjs` checks triggers, an outage and the scout in the same way.
 
 The model requests tools and arguments. The .NET host checks the request against the allowed schema, executes it locally over MCP and returns the result to the model. Groq receives the question, tool descriptions and selected simulated evidence. The local registry, Historian and MCP server stay on the lab host.
 
@@ -70,8 +70,17 @@ The model requests tools and arguments. The .NET host checks the request against
 | get_metric_summary | Average/min/max, first/last change and coverage |
 | get_metric_history | Individual observations, limited to 1–40 per call |
 | compare_devices | Matching metric across 2–8 devices for the same source/window |
+| compare_periods | One metric in two periods, each with its own source, with a same-load comparison and the share of the change explained by another metric |
+| get_trend | Averages per hour, day or week with a slope, up to 62 points |
+| correlate_metrics | Relationship between two metrics, also with load held constant |
+| search_incidents | Past and current incident reports with review notes, 1–8 per call |
+| search_documents | Optional. Used when the MCP server offers it |
 
-Historical tools accept relative minutes or explicit timezone-aware fromUtc/toUtc timestamps. Source defaults to mqtt. Seed data requires an explicit request. The maximum historical window remains 31 days. A follow-up with the same duration/source reuses the prior verified time window unless refresh=true is requested. Explicit dates or a different duration/source select a new window.
+[Period analysis](telemetry-queries.md#period-analysis) explains the calculations. The host requires every tool above except `search_documents`.
+
+Device and metric names ignore case, spaces, punctuation and leading zeros. A metric needs no device when only one device has it. Errors list the valid names, and the host asks the model to try again once before it gives up.
+
+Historical tools accept relative minutes or explicit timezone-aware fromUtc/toUtc timestamps. Source defaults to mqtt. Seed data requires an explicit request. Use origin=history for the generated past year, such as a calendar month. The maximum window is 31 days, or 366 days for history. A follow-up about another device or metric reuses the previous window when the duration and source match and the window ended less than 15 minutes ago. The answer says so. Asking about the same device and metric again reads a current window, as does refresh=true.
 
 Example questions:
 
@@ -81,6 +90,10 @@ Example questions:
 - And Pump-02?
 - Compare Pump-01 and Pump-02 temperature over the last ten minutes.
 - Which metrics does Tank-01 support?
+- How does Motor-01 temperature in January compare with now? Is the weather affecting it?
+- Is Pump-01 flow falling over the last month?
+- Has Pump-01 had flow problems before?
+- How does data flow through this application?
 
 For seed questions, supply its available time window from Data Explorer. A period with no seed observations should remain missing rather than being replaced with another period.
 
@@ -88,11 +101,29 @@ For seed questions, supply its available time window from Data Explorer. A perio
 
 The model receives tool descriptions, current UTC/local time and bounded conversation context. It selects functions and arguments. The host validates allowed names and argument schemas, calls MCP and sends the results back. This replaces the earlier status-question regex and unrestricted latest-reading prompt.
 
-The model selects tools and arguments and handles conversational follow-ups. The host formats verified tool results into the answer, preserving values, units, windows, coverage and status labels. This is formatting by six tool schemas, not separate code for each possible question. Testing the small local model showed that its own prose could misstate correct comparison results. It does not calculate database averages or access the database directly. Tool selection can still be wrong, so the visible evidence remains important; manual-based explanations and diagnosis are later work.
+The model writes the answer. Simple questions get one to three sentences. Why, comparison and influence questions get **Findings**, **Hypothesis** and **Limits**. All calculations happen in SQL or C#.
 
-Each turn allows six calls, a 120-second total timeout and bounded evidence size. Large requests receive a message to narrow the question. Unknown tools and arguments are rejected. Failed tools do not authorize invented answers.
+Small models can misquote correct results, so the host checks the text before showing it:
 
-The host retains complete prior tool-call/result groups, up to two recent turns within its context budget. A short completion marker avoids duplicating the full formatted answer in the model's next prompt. SQLite stores the protocol groups in agent_turns and the visible answers in turns. Reloading restores transcripts and tool evidence. Incomplete exchanges are not reused as partial protocol messages.
+| Checked | Rule |
+| --- | --- |
+| Numbers | Must match a tool result after rounding, with a matching unit. Simple differences between the same statistic are allowed. Numbers typed by the user or chosen as tool arguments are not evidence for a measurement. Numbers from a person's incident report may only be quoted as a past report |
+| Dates, times and durations | Must match a returned time in UTC or local time, or the length of a queried window |
+| Device names, counts and states | Names must exist in the results. Counts must match a listed set of results. Running, stopped and reporting must agree with the status result |
+| Citations | `[D1]` must be a returned passage. A number found only in a document must cite that passage. The host prints the document, section and page |
+| Causes | After a correlation or influence result, a cause must be labelled as a hypothesis |
+
+If a check fails, the model gets one chance to correct the answer. If that fails too, or the model becomes unavailable after its tool calls, the answer shows the formatted tool results with a short note. An answer that uses only earlier results in the conversation says so.
+
+The check cannot judge reasoning. A correct number can still be used for the wrong period, device or direction, and wording without numbers is mostly unchecked. For comparisons, the host therefore prints the measured averages, periods and signed changes itself, above the model's text. If the two disagree, trust the "Measured" lines. Effects of weather and load are estimates. Equipment that is still warming up counts as running at the same load. A long list of readings can match a wrong number by chance. Tool selection can also be wrong, so the visible evidence remains important.
+
+Each turn allows six calls, a 120-second total timeout and 8,000 characters of evidence. Large requests receive a message to narrow the question. When Groq reports a rate limit with a wait of up to 45 seconds, the host waits and retries that request once.
+
+A question with one tool call sends about 14,000 to 16,000 characters over two requests. That is an estimated 4,000 to 5,000 tokens, plus the written answer. A correction adds about 1,300 tokens. Earlier turns add up to 1,700 per request. On a free tier of 8,000 tokens per minute, that is roughly one question a minute. Unknown tools and arguments are rejected. Failed tools do not authorize invented answers.
+
+The host retains complete prior tool-call/result groups, up to two recent turns within its context budget. The model's own verified answer is retained too. A short marker replaces formatted tool output, which would only repeat the results. SQLite stores the protocol groups in agent_turns and the visible answers in turns. Reloading restores transcripts and tool evidence. Incomplete exchanges are not reused as partial protocol messages.
+
+Requests to control equipment get a fixed refusal, or a line saying that nothing was changed. Code recognises them by their wording. After unusual wording such as "Pause Pump-01", a false claim like "the pump is paused" can still appear if the model also used a tool. No tool can change equipment.
 
 One local answer runs at a time. Concurrent submissions receive a retry message. Model/MCP failures and timeouts return controlled errors, and the next turn creates a clean MCP connection.
 
@@ -105,7 +136,7 @@ node tests/deployment/telemetry-api.test.cjs
 node tests/IoT.Checks/diagnostics-lab.cjs
 ~~~
 
-Scripted-model tests use actual stdio MCP and a SELECT-only connection. They cover discovery, invocation, follow-ups, persistence, invalid/forbidden calls, bounds, call limits, malformed output, timeout and recovery. Real-model checks separately verify native tool selection and answers against evidence.
+Scripted-model tests use actual stdio MCP and a SELECT-only connection. They cover discovery, invocation, follow-ups, corrected and rejected answers, persistence, invalid/forbidden calls, bounds, call limits, malformed output, timeout and recovery. `dotnet run --project tests/Diagnostics.Checks` covers the answer checks offline. Real-model checks separately verify native tool selection and answers against evidence.
 
 With the local assistant running, use `node tests/deployment/assistant-live.test.cjs` for real-model checks. This temporarily stops Pump-01 to verify stopped versus reporting, then restores its controls. It also creates saved test conversations. Run it while the local model is otherwise idle.
 

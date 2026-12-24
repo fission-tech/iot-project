@@ -21,16 +21,16 @@ async function startDataExplorer(){
    const option=new Option(d.id,d.id);option.selected=true;field('peers').add(option);
   }
  }
- field('metric').onchange=async()=>{peers();if(field('origin').value==='seed')await sourceWindow()};
+ field('metric').onchange=async()=>{peers();if(field('origin').value!=='mqtt')await sourceWindow()};
  function recent(){field('to').value=localInput(Date.now());field('from').value=localInput(Date.now()-600000)}
  let windowRequest=0;
  async function sourceWindow(){
   const request=++windowRequest;
   if(field('origin').value==='mqtt'){recent();return}
   try{
-   const {window}=await get('/api/data/seed-window?'+new URLSearchParams({device:field('device').value,metric:field('metric').value}));
+   const {window}=await get('/api/data/seed-window?'+new URLSearchParams({device:field('device').value,metric:field('metric').value,origin:field('origin').value}));
    if(request!==windowRequest)return;
-   if(!window){field('from').value='';field('to').value='';output.textContent='No seed history for this metric.';return}
+   if(!window){field('from').value='';field('to').value='';output.textContent='No generated history for this metric.';return}
    field('from').value=localInput(window.fromUtc);field('to').value=localInput(window.toUtc);
   }catch(e){if(request===windowRequest)output.textContent=e.message}
  }

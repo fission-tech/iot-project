@@ -5,7 +5,7 @@ namespace Diagnostics.Lab;
 
 static class SeedHistory
 {
-    public static async Task Run(IConfiguration config)
+    public static async Task Run(IConfiguration config,LabStore incidents)
     {
         using var http=new HttpClient { BaseAddress=new Uri("http://127.0.0.1:15300"),Timeout=TimeSpan.FromSeconds(5) };
         var registry=await http.GetFromJsonAsync<RegistryDevice[]>("/devices") ?? [];
@@ -31,14 +31,16 @@ static class SeedHistory
             CREATE TABLE IF NOT EXISTS simulation_private.truth
                 (run text, device text, step int, settings jsonb, PRIMARY KEY(run,device,step));
             """);
-        var identity=JsonSerializer.Serialize(keys.OrderBy(x=>x.Key.Id).ThenBy(x=>x.Key.Name).Select(x=>new {device=x.Key.Id,metric=x.Key.Name,id=x.Value}));
+        // This small dataset predates the weather station and keeps its original four devices.
+        var devices=LabFleet.Devices.Where(d=>d.Id!="Weather-01").ToArray();
+        var identity=JsonSerializer.Serialize(keys.Where(x=>devices.Any(d=>d.Id==x.Key.Id)).OrderBy(x=>x.Key.Id).ThenBy(x=>x.Key.Name).Select(x=>new {device=x.Key.Id,metric=x.Key.Name,id=x.Value}));
         await Sql("""
             INSERT INTO simulation_private.seed_runs VALUES('fleet-v1',date_trunc('hour',now())-interval '2 hours',$1) ON CONFLICT DO NOTHING
             """,identity);
         if((string)(await Sql("SELECT registry FROM simulation_private.seed_runs WHERE id='fleet-v1'"))! != identity)
             throw new InvalidOperationException("Seed registry identities changed. Keep the original lab registry to repeat this dataset.");
         var start=(DateTime)(await Sql("SELECT started FROM simulation_private.seed_runs WHERE id='fleet-v1'"))!;
-        var models=LabFleet.Devices.Select(d=>new LabFleet.Model(d)).ToArray();
+        var models=devices.Select(d=>new LabFleet.Model(d)).ToArray();
         int count=0;
         for(int step=0;step<60;step++)
         {
@@ -65,6 +67,7 @@ static class SeedHistory
         }
         await tx.CommitAsync();
         Console.WriteLine($"Seed fleet-v1 complete. {count} observations over 60 snapshots per device (missing Pump-01 during five offline snapshots). Repeating adds no duplicates.");
+        await YearHistory.Seed(db,LabFleet.Devices.SelectMany(d=>d.Metrics.Select(m=>(d.Id,m.Name))).ToDictionary(k=>k,k=>keys[k]),incidents);
     }
     record RegistryDevice(string Id,Metric[] Metrics);
     record Metric(string Id,string Name);

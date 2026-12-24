@@ -17,6 +17,20 @@ The target also includes a live diagnostic agent that monitors incoming telemetr
 | What operating range does the manual specify? | Retrieve the relevant equipment model and cite a verifiable document and section. |
 | Why did flow fall? Summarize today's incidents. | Combine observations, history and manuals. Separate evidence, possible causes, alternatives, uncertainty and suggested checks. |
 
+## Direction update, 22 December 2026
+
+The user set these requirements. They replace any conflicting earlier wording below.
+
+- **Assistant.** Answer any question about the devices and the application. Use RAG for informational questions and MCP tools for live data, aggregates and patterns. Compare long periods, such as January with now, consider influences such as weather, and offer a reasoned hypothesis labelled as such.
+- **Agent.** Follow a sense, reason, act and learn loop comparable to HiveMQ Act. Support different kinds of configurable triggers, alarms and alerts beyond the built-in rules.
+- **Independent scouting.** The agent also reviews MQTT and database data on its own, decides whether something looks abnormal, and consults manuals, past incident reports and usual data patterns before raising an incident report to a human.
+  *Prototype choice, not yet confirmed by the user:* code compares readings with usual and flags what stands out. The model decides which flags deserve a report. It cannot report something that code did not flag, because the small model misread numbers in a test.
+- **Feedback.** A human approves a report or submits suggestions. The agent must use that feedback in later work.
+- **Fictional knowledge.** Create detailed fictional PDF documents for the equipment. PDF ingestion and RAG are now in scope.
+- **No ML.** Focus on agentic AI. Predictive ML and model training stay out of scope.
+
+The [plan](agentic-ai-plan.md) covers how to deliver this. The user approved the foundation phase, then phases 1 to 3 to be built in parallel, on 22 December 2026. These are implemented. Phase 4 is not agreed yet.
+
 ## Starting point and boundaries
 
 - Preserve the .NET 8 Modbus TCP gateway, registry, Sparkplug B over MQTT, Mosquitto and qbee deployment. Reuse the existing decoder, Historian and TimescaleDB where appropriate. Verify available sources at runtime. The edge deployment alone does not guarantee historical access.
@@ -24,8 +38,8 @@ The target also includes a live diagnostic agent that monitors incoming telemetr
 - [Aarij's Diagnostics Lab](simulated-diagnostics.md) provides seeded SQLite runs, a local Qwen model via llama.cpp, saved chats, basic manual retrieval, reports and an experimental forecast. Assess each part on its merits. Its separate database, model and architecture are not binding decisions.
 - Default to Groq's free tier with `openai/gpt-oss-20b`. Keep local Qwen available as an explicit alternative. The model chooses which allowed chat tool to request and with what arguments. The .NET host validates and executes read-only requests locally and sends the needed simulated evidence to the selected model. Groq conversations use their own SQLite files. Its replay mode uses the simulated corpus without the optional live observation snapshot.
 - Use port 5400 for the single local Groq operator dashboard. Reuse `state/assistant/data` for conversations and incident reports when replacing the dashboard process.
-- Monitor all four simulated devices with configurable polling, per-device enablement, sample counts and fault thresholds. Both pumps check an outlet-restriction signature, the motor checks for a frozen temperature signal during a load/current change, and the tank checks for a frozen level under sustained net flow. Use short fictional troubleshooting guides and defer industrial PDF ingestion and large-corpus RAG. Scope reviewed evidence to the device and fault pattern.
-- Build toward a configurable monitor, investigate, report and review loop comparable to HiveMQ Act. The model chooses from bounded read-only history, lifecycle events and guide lookups. The host executes calls and saves their evidence. Groq remains the default provider and local Qwen remains selectable. Broker-message and cron triggers and multi-site orchestration are later options.
+- Monitor all simulated devices with triggers that are stored in the incidents database and edited in the UI. The `Lab:Monitoring:Devices` settings only seed them. Alerts appear in the app only. See [triggers, alerts and the scout](triggers.md). Both pumps check an outlet-restriction signature, the motor checks for a frozen temperature signal during a load/current change, and the tank checks for a frozen level under sustained net flow. The chat searches [detailed fictional PDFs](equipment-documents.md). Investigations still use the short troubleshooting guides until phase 4 joins them. Scope reviewed evidence to the device and fault pattern.
+- Build toward a configurable monitor, investigate, report and review loop comparable to HiveMQ Act. The model chooses from bounded read-only history, lifecycle events and guide lookups. The host executes calls and saves their evidence. Groq remains the default provider and local Qwen remains selectable. Configurable triggers are in scope. Multi-site orchestration is a later option.
 - Enforce read-only access in tools and permissions. Keep credentials out of prompts and logs. Treat retrieved content as data. No device writes, restarts, configuration changes, automatic remediation or deployment actions by the assistant. Saving conversations is separate from controlling equipment.
 - Defer predictive ML, LLM fine-tuning, future failure probabilities, external proactive notifications and automatic tickets. The prototype forecast is experimental. Continuous anomaly detection, descriptive trends, documented threshold checks and incident drafts for human review are in scope. Report approval records the review decision without authorizing an equipment action.
 
@@ -41,19 +55,20 @@ Proposed first demo: vary Pump-01's load locally, observe correlated readings th
 
 ## Layer 0 decision — Initial device catalogue
 
-Simulate four independent devices. Model relationships among each device's own metrics. For example, changing Pump-01's load must leave Pump-02 and Tank-01 unaffected. Interconnected equipment is deferred.
+Simulate four independent devices and a weather station. The weather influences equipment temperature. Model relationships among each device's own metrics. For example, changing Pump-01's load must leave Pump-02 and Tank-01 unaffected. Interconnected equipment is deferred.
 
 | Device | Metrics |
 | --- | --- |
 | Pump-01 and Pump-02 | Temperature, inlet pressure, outlet pressure, flow, vibration, load, running |
 | Motor-01 | Temperature, vibration, RPM, current, load, running |
 | Tank-01 | Level, inlet flow, outlet flow, high-level alarm, low-level alarm |
+| Weather-01 | Outdoor temperature |
 
 Both pumps use consistent definitions and units. The [local simulation guide](local-simulation.md) records the register map, scaling, generated operating envelopes, scenarios and controls.
 
 ## Layer 0 decision — Data and storage
 
-Run live simulation every 10 seconds. Keep synthetic history small and repeatable, with only enough rows to demonstrate the agreed scenarios. Previous gateway readings are unnecessary for the PoC. No deletion is requested. Schema changes are allowed if needed. Keep injected causes and evaluation answers inaccessible to the assistant.
+Run live simulation every 10 seconds. Keep synthetic history repeatable. A generated year at 15-minute resolution supports long-period comparisons, stored apart from live readings and their 90-day retention. Previous gateway readings are unnecessary for the PoC. No deletion is requested. Schema changes are allowed if needed. Keep injected causes and evaluation answers inaccessible to the assistant.
 
 Run the simulator, registry, gateway, broker, Historian and TimescaleDB locally without Grafana or qbee. The telemetry pipeline stays local. The configured cloud model receives selected evidence for drafting. Reuse the existing TimescaleDB database for readings and device events. Scope local queries to lab/lab-gw. Keep SQLite for conversations, incidents and prototype replay runs. Distinguish seeded observations from live readings independently of the Sparkplug historical flag.
 
@@ -65,9 +80,9 @@ Milestone 1 implementation includes local editable controls, independent device 
 
 Milestone 2 implements [read-only inventory, status, latest readings, historical windows, summaries and comparisons](telemetry-queries.md), with a small Data Explorer. Functions are ready to expose through MCP. Current chat retains its latest-reading/status behaviour. Historical tool calling remains Milestone 3.
 
-Milestone 3 uses [the approved architecture](ai-assistant.md): existing Diagnostics.Lab as Agent Host, a separate IoT.McpServer stdio application and IoT.Data shared library. Six read-only tools reuse M2 functions. Tool calls, results and bounded follow-up context are persisted.
+Milestone 3 uses [the approved architecture](ai-assistant.md): existing Diagnostics.Lab as Agent Host, a separate IoT.McpServer stdio application and IoT.Data shared library. It started with six read-only tools that reuse M2 functions. Phases 1 and 2 added `compare_periods`, `get_trend`, `correlate_metrics`, `search_incidents` and `search_documents`. Tool calls, results and bounded follow-up context are persisted.
 
-The model selects tools and arguments for questions about telemetry. It can select predefined replies for greetings, questions about the assistant, and clarifications without requesting telemetry. The host renders those replies and formats verified tool results so model wording cannot change returned averages, counts or status labels. This uses no question-pattern routing. Evidence stays visible in the chat, and model tool selection remains a limitation to evaluate.
+The model selects tools and arguments for questions about telemetry. It can select predefined replies for greetings, questions about the assistant, and clarifications without requesting telemetry. The host renders those replies. Since phase 2 the model writes the other answers, because reasoning needs its own words. The host checks their numbers, dates, names, counts, states and citations against the tool results, asks once for a correction, and otherwise shows the formatted results. For comparisons it prints the measured figures itself. This uses no question-pattern routing. Evidence stays visible in the chat, and model tool selection remains a limitation to evaluate.
 
 Agree each step with the user, reuse what works and verify it independently before building on it. Keep components simple and separable. Avoid adding infrastructure without a demonstrated need.
 

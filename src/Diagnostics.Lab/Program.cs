@@ -4,13 +4,23 @@ using System.Text.Json;
 
 var builder = WebApplication.CreateBuilder(args);
 var config = builder.Configuration;
-if(args.Contains("--seed-local")) { await SeedHistory.Run(config); return; }
 using var modelHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromMinutes(4) };
-var model = args.Contains("--evaluate") ? null : new ChatModel(modelHttp,config);
+var model = args.Contains("--evaluate") || args.Contains("--seed-local") ? null : new ChatModel(modelHttp,config);
 var cloud = model?.IsCloud == true;
-builder.WebHost.UseUrls(config["Lab:Url"] ?? "http://127.0.0.1:5400");
+var url = config["Lab:Url"] ?? "http://127.0.0.1:5400";
+builder.WebHost.UseUrls(url);
+// Otherwise a web page could reach a local server through its own host name (DNS rebinding).
+if(string.IsNullOrEmpty(config["AllowedHosts"]) && Uri.TryCreate(url,UriKind.Absolute,out var address) && address.IsLoopback)
+    config["AllowedHosts"]="localhost;127.0.0.1;[::1]";
 var state = Path.GetFullPath(config["Lab:State"] ?? Path.Combine(builder.Environment.ContentRootPath,"state","diagnostics"));
 Directory.CreateDirectory(state);
+LabStore IncidentStore()
+{
+    var incidentStore=new LabStore(Path.Combine(state,"pump-incidents.db"));
+    incidentStore.InitializeIncidents();
+    return incidentStore;
+}
+if(args.Contains("--seed-local")) { await SeedHistory.Run(config,IncidentStore()); return; }
 var seed = config.GetValue("Lab:Seed",7261);
 var local = config.GetValue<bool>("Lab:LocalTelemetry");
 var trials = local ? Array.Empty<Trial>() : Simulation.Generate(seed).ToArray();
@@ -34,34 +44,39 @@ using var demo = new HttpClient { BaseAddress=new Uri(config["Lab:DemoUrl"] ?? "
 using var registry = new HttpClient { BaseAddress=new Uri("http://127.0.0.1:15300"), Timeout=TimeSpan.FromSeconds(3) };
 var telemetry=local ? new TelemetryQueries(registry,config["Lab:Historian"]!) : null;
 var monitorEnabled=local && config.GetValue("Lab:Monitoring:Enabled",config.GetValue("Lab:PumpMonitor",true));
-var rules=monitorEnabled ? DeviceRules.Load(config.GetSection("Lab:Monitoring:Devices")) : [];
 var pollSeconds=config.GetValue("Lab:Monitoring:PollSeconds",5);
 LabStore? incidents=null;
 var guideDirectory=Path.Combine(AppContext.BaseDirectory,"LiveGuides");
 if(monitorEnabled)
 {
     if(pollSeconds is <1 or >60) throw new InvalidOperationException("Monitoring PollSeconds must be 1–60.");
-    incidents=new LabStore(Path.Combine(state,"pump-incidents.db"));
-    incidents.InitializeIncidents();
-    var guides=rules.Select(rule=>rule.GuideFile).Distinct().ToDictionary(file=>file,
-        file=>File.ReadAllText(Path.Combine(guideDirectory,file)));
-    if(rules.Length>0)
-        builder.Services.AddHostedService(services=>new DeviceMonitor(telemetry!,incidents,
-            new DeviceInvestigator(telemetry!,incidents,model!,guides,services.GetRequiredService<ILogger<DeviceInvestigator>>()),
-            rules,pollSeconds,services.GetRequiredService<ILogger<DeviceMonitor>>()));
+    incidents=IncidentStore();
+    incidents.AddDefaultTriggers(Triggers.Defaults(config.GetSection("Lab:Monitoring:Devices")));
+    var guides=DeviceRules.Load(new ConfigurationBuilder().Build()).ToDictionary(rule=>rule.Device,
+        rule=>File.ReadAllText(Path.Combine(guideDirectory,rule.GuideFile)));
+    var sensing=new SensingQueries(registry,config["Lab:Historian"]!);
+    var usual=new UsualRanges(sensing,incidents);
+    builder.Services.AddSingleton(services=>new DeviceMonitor(telemetry!,sensing,usual,incidents,
+        new DeviceInvestigator(telemetry!,sensing,usual,incidents,model!,guides,services.GetRequiredService<ILogger<DeviceInvestigator>>()),
+        new Scout(telemetry!,sensing,usual,incidents,model!,services.GetRequiredService<ILogger<Scout>>()),
+        pollSeconds,services.GetRequiredService<ILogger<DeviceMonitor>>()));
+    builder.Services.AddHostedService(services=>services.GetRequiredService<DeviceMonitor>());
 }
 var assistant = new Assistant(store,diagnostics,manuals,model!,demo,config["Lab:Historian"]);
 var app = builder.Build();
 var serverPath=config["Lab:McpServerPath"] ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../../IoT.McpServer/bin/Debug/net8.0/IoT.McpServer.dll"));
 var agent=local ? new ToolAgent(model!,serverPath,config["Lab:Historian"]!,
-    app.Services.GetRequiredService<ILogger<ToolAgent>>(),config.GetValue("Lab:TurnTimeoutSeconds",120)) : null;
+    app.Services.GetRequiredService<ILogger<ToolAgent>>(),config.GetValue("Lab:TurnTimeoutSeconds",120),
+    Path.Combine(state,"pump-incidents.db")) : null;
 using var agentBusy=new SemaphoreSlim(1);
+SensingApi.RefuseCrossSite(app);
 app.UseDefaultFiles();
 app.UseStaticFiles();
 if(telemetry is not null) DataApi.Map(app,telemetry);
+EquipmentDocuments.Map(app);
 if(incidents is not null)
 {
-    app.MapGet("/api/monitoring",()=>new {pollSeconds,devices=rules.Select(r=>new {r.Device,r.Pattern,r.Samples,r.Thresholds})});
+    SensingApi.Map(app,telemetry!,incidents,app.Services.GetRequiredService<DeviceMonitor>(),pollSeconds);
     app.MapGet("/api/incidents",()=>incidents.Incidents());
     app.MapGet("/api/pump-incidents",()=>incidents.Incidents("Pump-01"));
     app.MapGet("/guides/{device}",(string device)=>
@@ -79,9 +94,9 @@ if(incidents is not null)
         var note=review.Note?.Trim()??"";
         if(review.ExpectedModelDraft is not bool expectedModelDraft)
             return Results.BadRequest(new {error="Reload the report before reviewing it."});
-        if(review.Decision is not ("approved" or "corrected") || note.Length>1000 ||
-            review.Decision=="corrected" && note.Length==0)
-            return Results.BadRequest(new {error="Approve the report or enter a correction of up to 1,000 characters."});
+        if(review.Decision is not ("approved" or "corrected" or "rejected") || note.Length>1000 ||
+            review.Decision!="approved" && note.Length==0)
+            return Results.BadRequest(new {error="Approve the report, or correct or reject it with a reason of up to 1,000 characters."});
         return incidents.ReviewIncident(id,review.Decision,note,expectedModelDraft,device) ? Results.Ok(new {saved=true}) :
             Results.Conflict(new {error="This report changed, was already reviewed, or is unavailable. Check the latest report."});
     }

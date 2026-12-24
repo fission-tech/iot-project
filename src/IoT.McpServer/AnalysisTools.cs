@@ -1,0 +1,48 @@
+using System.ComponentModel;
+using IoT.Data;
+using Microsoft.Data.Sqlite;
+using ModelContextProtocol.Server;
+
+[McpServerToolType]
+public sealed class AnalysisTools(AnalysisQueries data)
+{
+    // Models often send "" for an optional argument they mean to leave out.
+    static string? Given(string? text)=>string.IsNullOrWhiteSpace(text) ? null : text;
+    static TelemetryQueries.Window Window(string? from,string? to,string origin,TimeSpan recent)
+    {
+        var now=TelemetryTools.Now();
+        var end=Given(to) is { } text ? TelemetryQueries.ParseWindow(null,text,origin,now).ToUtc : now;
+        return TelemetryQueries.ParseWindow(Given(from) ?? (end-recent).ToString("O"),end.ToString("O"),origin,now);
+    }
+    // Longer relative windows start at midnight UTC, which gives whole days.
+    static TelemetryQueries.Window Days(string? from,string? to,string origin,int days)
+    {
+        if(days is <1 or >366) throw new ArgumentException("Days must be 1–366.");
+        var window=Window(from,to,origin,TimeSpan.FromDays(days));
+        return Given(from) is null && days>2 && window.FromUtc.TimeOfDay>TimeSpan.Zero ? window with { FromUtc=window.FromUtc.Date.AddDays(1) } : window;
+    }
+
+    [McpServerTool(Name="compare_periods",ReadOnly=true),Description("Compare one metric between two periods, such as January and now, including a comparison at the same load. Omit the second period for the last hour of live data. Set influenceDevice and influenceMetric to estimate how much of the change another metric, such as weather, explains.")]
+    public Task<string> Compare(string device,string metric,string firstFromUtc,string firstToUtc,CancellationToken ct,string firstOrigin="history",
+        string? secondFromUtc=null,string? secondToUtc=null,string secondOrigin="mqtt",string? influenceDevice=null,string? influenceMetric=null)=>
+        TelemetryTools.Read(()=>data.ComparePeriods(device,metric,Window(firstFromUtc,firstToUtc,firstOrigin,TimeSpan.FromHours(1)),
+            Window(secondFromUtc,secondToUtc,secondOrigin,TimeSpan.FromHours(1)),Given(influenceDevice),Given(influenceMetric),ct));
+
+    [McpServerTool(Name="get_trend",ReadOnly=true),Description("Averages per hour, day or week for one metric, with a slope. Bucket is hour, day or week.")]
+    public Task<string> Trend(string device,string metric,CancellationToken ct,string origin="history",int days=30,string? fromUtc=null,string? toUtc=null,string? bucket=null)=>
+        TelemetryTools.Read(()=>data.Trend(device,metric,Days(fromUtc,toUtc,origin,days),Given(bucket),ct));
+
+    [McpServerTool(Name="correlate_metrics",ReadOnly=true),Description("How one metric moves with another, on the same or another device: correlation and slope, also with load held constant.")]
+    public Task<string> Correlate(string device,string metric,string influenceDevice,string influenceMetric,CancellationToken ct,
+        string origin="history",int days=30,string? fromUtc=null,string? toUtc=null)=>
+        TelemetryTools.Read(()=>data.Correlate(device,metric,influenceDevice,influenceMetric,Days(fromUtc,toUtc,origin,days),ct));
+
+    [McpServerTool(Name="search_incidents",ReadOnly=true),Description("Past and current incident reports with human review notes, newest first. Limit 1–8.")]
+    public Task<string> Incidents(string? device=null,string? fromUtc=null,string? toUtc=null,int limit=4)=>TelemetryTools.Read(()=>
+    {
+        var path=Environment.GetEnvironmentVariable("IOT_INCIDENT_DATABASE") ?? throw new ArgumentException("No incident store is available yet.");
+        static DateTime? Time(string? text)=>Given(text) is { } t ? TelemetryQueries.ParseTime(t) : null;
+        try { return Task.FromResult(IncidentSearch.Search(path,Given(device),Time(fromUtc),Time(toUtc),limit)); }
+        catch(SqliteException) { throw new ArgumentException("The incident store could not be read."); }
+    });
+}

@@ -1,5 +1,7 @@
 using System.ComponentModel;
+using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using IoT.Data;
 using ModelContextProtocol.Server;
 using Npgsql;
@@ -7,8 +9,15 @@ using Npgsql;
 [McpServerToolType]
 public sealed class TelemetryTools(TelemetryQueries data)
 {
-    static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
-    static async Task<string> Read(Func<Task<object>> query)
+    // Every character costs model tokens. Units stay readable and long fractions are rounded.
+    static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web) {Encoder=JavaScriptEncoder.UnsafeRelaxedJsonEscaping,Converters={new Rounded()}};
+    sealed class Rounded : JsonConverter<double>
+    {
+        public override double Read(ref Utf8JsonReader reader,Type type,JsonSerializerOptions options)=>reader.GetDouble();
+        public override void Write(Utf8JsonWriter writer,double value,JsonSerializerOptions options)=>
+            writer.WriteNumberValue(Math.Abs(value)>=1 ? Math.Round(value,3) : value==0 ? 0 : Math.Round(value,Math.Min(15,3-(int)Math.Floor(Math.Log10(Math.Abs(value))))));
+    }
+    internal static async Task<string> Read(Func<Task<object>> query)
     {
         try {return JsonSerializer.Serialize(await query(),Json);}
         catch(Exception e) when(e is ArgumentException or KeyNotFoundException) {
@@ -18,14 +27,21 @@ public sealed class TelemetryTools(TelemetryQueries data)
             return "{\"error\":\"Registry or Historian unavailable. No verified result.\"}";
         }
     }
-    static TelemetryQueries.Window Window(int minutes,string origin,string? fromUtc,string? toUtc,bool refresh)
+    internal static DateTime Now() { var now=DateTime.UtcNow; return now.AddTicks(-(now.Ticks%TimeSpan.TicksPerSecond)); }
+    static string Series(string device,string metric)=>TelemetryQueries.Key(device)+"/"+TelemetryQueries.Key(metric);
+    // A follow-up about another device or metric keeps the previous window. Asking about the same series again,
+    // or after 15 minutes, reads a current one.
+    static TelemetryQueries.Window Window(string[] devices,string metric,int minutes,string origin,string? fromUtc,string? toUtc,bool refresh)
     {
         if(minutes is <1 or >44640)throw new ArgumentException("Minutes must be 1–44640.");
-        var now=DateTime.UtcNow;
+        var now=Now();
         if(!refresh && fromUtc is null && toUtc is null && Environment.GetEnvironmentVariable("IOT_PREVIOUS_WINDOW") is { } saved)
         {
             var previous=JsonSerializer.Deserialize<TelemetryQueries.Window>(saved,Json);
-            if(previous is not null && previous.Origin==origin &&
+            var asked=(Environment.GetEnvironmentVariable("IOT_PREVIOUS_SERIES") ?? "").Split('\n')
+                .Select(s=>s.Split('/',2)).Where(s=>s.Length==2).Select(s=>Series(s[0],s[1])).ToArray();
+            if(previous is not null && previous.Origin==origin && now-previous.ToUtc<TimeSpan.FromMinutes(15) &&
+                !devices.All(d=>asked.Contains(Series(d,metric))) &&
                 Math.Abs((previous.ToUtc-previous.FromUtc).TotalMinutes-minutes)<0.001)
                 return TelemetryQueries.ParseWindow(previous.FromUtc.ToString("O"),previous.ToUtc.ToString("O"),origin,now);
         }
@@ -33,7 +49,7 @@ public sealed class TelemetryTools(TelemetryQueries data)
         return TelemetryQueries.ParseWindow(fromUtc??end.AddMinutes(-minutes).ToString("O"),end.ToString("O"),origin,now);
     }
 
-    [McpServerTool(Name="list_devices",ReadOnly=true),Description("List registered devices, equipment types and available metric names/units. Use this to resolve unknown device or metric names.")]
+    [McpServerTool(Name="list_devices",ReadOnly=true),Description("Registered devices, equipment types, metric names and units.")]
     public Task<string> Inventory(CancellationToken ct)=>Read(async()=> {
         var devices=await data.Inventory(ct);
         return new {node=TelemetryQueries.Node,registeredCount=devices.Length,truncated=devices.Length>20,
@@ -41,28 +57,28 @@ public sealed class TelemetryTools(TelemetryQueries data)
                 metrics=d.Metrics.Select(m=>new {m.Name,m.Unit,m.Type})})};
     });
 
-    [McpServerTool(Name="get_device_status",ReadOnly=true),Description("Get all registered devices, reporting count, reporting versus running/stopped, stale/unknown state and polling status. A stopped device can still report. Tanks have no Running measurement.")]
+    [McpServerTool(Name="get_device_status",ReadOnly=true),Description("Every device's reporting, running/stopped and polling state, with counts. A stopped device can still report.")]
     public Task<string> Status(CancellationToken ct)=>Read(()=>data.Status(ct));
 
-    [McpServerTool(Name="get_latest_readings",ReadOnly=true),Description("Get latest live MQTT readings with units, times, quality and stale state. Not historical averages. Omit filters to get all devices.")]
+    [McpServerTool(Name="get_latest_readings",ReadOnly=true),Description("Latest live readings with time, quality and staleness. Omit device and metric for everything.")]
     public Task<string> Latest(CancellationToken ct,string? device=null,string? metric=null)=>Read(async()=>
         new {node=TelemetryQueries.Node,origin="mqtt",readings=await data.Latest(device,metric,ct)});
 
-    [McpServerTool(Name="get_metric_summary",ReadOnly=true),Description("Calculate historical average, min/max, first/last change and coverage for one device metric. For last 10 minutes use minutes=10. Source defaults to live mqtt; seed requires explicit user request. Use fromUtc/toUtc ISO offsets for calendar dates.")]
+    [McpServerTool(Name="get_metric_summary",ReadOnly=true),Description("Average, minimum, maximum, first/last change and coverage for one metric in one window.")]
     public Task<string> Summary(string device,string metric,CancellationToken ct,int minutes=10,string origin="mqtt",string? fromUtc=null,string? toUtc=null,
-        [Description("True starts a new relative window. False retains a previous same-duration/source window for follow-ups.")] bool refresh=false)=>
-        Read(async()=>await data.Summarize(device,metric,Window(minutes,origin,fromUtc,toUtc,refresh),ct));
+        bool refresh=false)=>
+        Read(async()=>await data.Summarize(device,metric,Window([device],metric,minutes,origin,fromUtc,toUtc,refresh),ct));
 
-    [McpServerTool(Name="get_metric_history",ReadOnly=true),Description("Get bounded individual historical observations for one device metric, with units, quality and timestamps. Use summary for averages. Limit 1–40. Explicit UTC dates override relative minutes.")]
+    [McpServerTool(Name="get_metric_history",ReadOnly=true),Description("Individual observations of one metric, limit 1–40. Not for averages.")]
     public Task<string> History(string device,string metric,CancellationToken ct,int minutes=10,string origin="mqtt",int limit=20,string? fromUtc=null,string? toUtc=null,
-        [Description("True starts a new relative window; false retains a previous matching window.")] bool refresh=false)=>
+        bool refresh=false)=>
         Read(async()=> {
             if(limit is <1 or >40)throw new ArgumentException("MCP history limit must be 1–40.");
-            return await data.History(device,metric,Window(minutes,origin,fromUtc,toUtc,refresh),limit,ct);
+            return await data.History(device,metric,Window([device],metric,minutes,origin,fromUtc,toUtc,refresh),limit,ct);
         });
 
-    [McpServerTool(Name="compare_devices",ReadOnly=true),Description("Compare the same metric across 2–8 device IDs for one historical window/source. Returns each summary and highest average; consider coverage. Use device IDs discovered by list_devices.")]
+    [McpServerTool(Name="compare_devices",ReadOnly=true),Description("Compare one metric across 2–8 devices in the same window.")]
     public Task<string> Compare(string[] devices,string metric,CancellationToken ct,int minutes=10,string origin="mqtt",string? fromUtc=null,string? toUtc=null,
-        [Description("True starts a new relative window; false retains a previous matching window.")] bool refresh=false)=>
-        Read(()=>data.Compare(devices,metric,Window(minutes,origin,fromUtc,toUtc,refresh),ct));
+        bool refresh=false)=>
+        Read(()=>data.Compare(devices,metric,Window(devices,metric,minutes,origin,fromUtc,toUtc,refresh),ct));
 }
