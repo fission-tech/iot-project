@@ -30,7 +30,7 @@ Chat → Agent Host ↔ local llama.cpp model
 
 The launcher builds the MCP server through its project reference and uses the existing local services. It supplies the SELECT-only database connection through environment variables. Credentials do not go into model messages or command-line arguments. The model runs on loopback port 11439. New model processes enable llama.cpp Jinja tool handling.
 
-Open [the assistant](http://127.0.0.1:5400). Expand **Tools used** beneath an answer to inspect arguments, actual tool result, execution time and error state. Data Explorer remains available for independent verification.
+Open [the assistant](http://127.0.0.1:5400). Expand **Tools used** beneath an answer to inspect arguments, actual tool result, execution time and error state. Data Explorer remains available on the **Devices and data** tab for independent verification.
 
 Set `GROQ_API_KEY` in the process or Windows user environment and run `./scripts/Start-DiagnosticsLab.ps1 -LocalTelemetry`. Groq is the default and uses `openai/gpt-oss-20b`. Add `-ModelProvider local` for local Qwen, or `-Port 5410` to run alongside an existing assistant. For replay, omit `-LocalTelemetry`. The key is added only to the HTTPS authorization header. The launcher skips the local inference runtime in Groq mode.
 

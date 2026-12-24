@@ -2,7 +2,7 @@
 
 M2 provides reusable read-only functions and GET APIs for the local gateway. The calculations work without a model. [Milestone 3](ai-assistant.md) exposes the same functions through MCP for conversational questions. Query implementations now live in src/IoT.Data.
 
-Start `./scripts/Start-DiagnosticsLab.ps1 -LocalTelemetry` and open [the assistant](http://127.0.0.1:5400). Its Data Explorer provides inventory, status, latest values, history, summaries and comparisons.
+Start `./scripts/Start-DiagnosticsLab.ps1 -LocalTelemetry` and open [the assistant](http://127.0.0.1:5400). Data Explorer, on the **Devices and data** tab, provides inventory, status, latest values, history, summaries and comparisons.
 
 ## Use the explorer
 

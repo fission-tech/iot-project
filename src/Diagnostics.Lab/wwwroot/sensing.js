@@ -7,7 +7,7 @@ function startSensing(){
   const alerts=el('alerts'), root=el('sensing');
   const place=device=>device==='*'?'All devices':device===gateway?'Gateway':device;
   const when=text=>new Date(text).toLocaleString();
-  let inventory=[], triggers=[], editing=null;
+  let inventory=[], triggers=[], editing=null, alertsFailed=false;
 
   const banner=element('div',''), health=element('p',''), note=element('p','');
   note.setAttribute('role','status');
@@ -35,10 +35,13 @@ function startSensing(){
   async function refreshAlerts(){
     try{
       const open=await api('alerts');
+      if(alertsFailed){alertsFailed=false;note.textContent=''}
       if(!changed('alerts',open))return;
       const levels=['alarm','warning','info'];
       const waiting=open.filter(i=>!i.acknowledgedUtc);
       alerts.className=levels.find(level=>waiting.some(i=>i.severity===level))??'';
+      const tab=el('incident-count');
+      tab.hidden=!open.length;tab.textContent=open.length+' open';tab.className='badge '+alerts.className;
       const counts=element('p','');
       counts.id='alert-counts';
       for(const level of levels){
@@ -58,7 +61,7 @@ function startSensing(){
         }
         return row;
       }));
-    }catch(e){note.textContent='Alerts could not be loaded. '+e.message;drawn.delete('alerts')}
+    }catch(e){alertsFailed=true;note.textContent='Alerts could not be loaded. '+e.message;drawn.delete('alerts')}
   }
 
   async function refreshMonitoring(){
@@ -194,9 +197,14 @@ function startSensing(){
   }
   review.onclick=async()=>{try{await send('scout/review','POST');scoutNote.textContent='The review starts after any running investigation.'}catch(e){scoutNote.textContent=e.message}await refreshScout()};
 
-  async function refresh(){await Promise.all([refreshAlerts(),refreshMonitoring(),refreshScout()])}
+  async function refresh(){
+    await Promise.all([refreshAlerts(),refreshMonitoring(),refreshScout()]);
+    // Seen from every tab.
+    el('incident-problem').hidden=!alertsFailed&&(health.className!=='problem'||health.textContent==='Monitoring is starting.');
+  }
   api('data/devices').then(d=>{inventory=d.devices;drawn.delete('triggers')}).catch(()=>{}).then(refresh);
-  alerts.hidden=root.hidden=false;
+  alerts.hidden=root.hidden=el('tab-incidents').hidden=false;
+  showView();
   setInterval(async()=>{
     if(!inventory.length)await api('data/devices').then(d=>{inventory=d.devices;drawn.delete('triggers')}).catch(()=>{});
     await refresh();

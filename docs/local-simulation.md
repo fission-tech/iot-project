@@ -20,7 +20,7 @@ docker cp dotnet-mqtt-demo-lab-certs-1:/public/broker.crt state/assistant/broker
 
 The payload is Sparkplug B Protobuf. Use `schemas/sparkplug_b.proto` and message type `org.eclipse.tahu.protobuf.Payload` in MQTTX's receive schema decoder.
 
-To start the assistant with live readings too, use `./scripts/Start-DiagnosticsLab.ps1 -LocalTelemetry`. At [the assistant](http://127.0.0.1:5400), use **Simulation controls** or the [Data Explorer](telemetry-queries.md) to view history, summaries and comparisons. History is bounded to 500 observations per selected metric. Current readings use MQTT observations only. Grafana and cloud connectivity are unnecessary.
+To start the assistant with live readings too, use `./scripts/Start-DiagnosticsLab.ps1 -LocalTelemetry`. At [the assistant](http://127.0.0.1:5400), open the **Devices and data** tab and use **Simulation controls** or the [Data Explorer](telemetry-queries.md) to view history, summaries and comparisons. History is bounded to 500 observations per selected metric. Current readings use MQTT observations only. Grafana and cloud connectivity are unnecessary.
 
 ## Controls
 

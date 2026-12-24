@@ -1,5 +1,21 @@
 const el = id => document.getElementById(id);
 let active, busy = false;
+// Incidents and device data are shared by all conversations, so each has its own tab. Replay mode only has the chat.
+const views = ['chat','incidents','data'], scrolled = {};
+let view = 'chat';
+function showView() {
+  const asked = location.hash.slice(1);
+  const next = !el('tabs').hidden && views.includes(asked) && !el('tab-'+asked).hidden ? asked : 'chat';
+  if(next!==view) scrolled[view]=scrollY;
+  for(const name of views) {
+    el('view-'+name).hidden = name!==next;
+    el('tab-'+name).setAttribute('aria-current',name===next?'page':'false');
+  }
+  if(next!==view) scrollTo(0,scrolled[next]??0);
+  view=next;
+}
+history.scrollRestoration = 'manual';
+window.addEventListener('hashchange',showView);
 async function api(url, body) {
   const response = await fetch('/api/' + url, body === undefined ? {} : {
     method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body)
@@ -40,7 +56,7 @@ async function list() {
   for (const thread of await api('chats')) {
     const button = element('button',thread.title);
     button.setAttribute('aria-current',String(thread.id===active));
-    button.onclick = () => task(()=>openThread(thread.id));
+    button.onclick = () => { location.hash='chat'; task(()=>openThread(thread.id)); };
     el('threads').append(button);
   }
 }
@@ -62,18 +78,20 @@ async function draft() {
   await report();
   await list();
 }
+// Only the conversation waits for an answer. The other tabs stay usable.
+const chatControls = () => document.querySelectorAll(':is(aside,#view-chat) :is(button,select,input,textarea)');
 async function task(fn) {
   if(busy) return;
   busy=true;
-  document.querySelectorAll('button,select,input,textarea').forEach(x=>x.disabled=true);
+  chatControls().forEach(x=>x.disabled=true);
   el('status').textContent='';
   try { await fn(); } catch(error) { el('status').textContent=error.message; }
   finally {
     busy=false;
-    document.querySelectorAll('button,select,input,textarea').forEach(x=>x.disabled=false);
+    chatControls().forEach(x=>x.disabled=false);
   }
 }
-el('new').onclick=()=>task(draft);
+el('new').onclick=()=>{location.hash='chat';task(draft);};
 el('apply').onclick=()=>task(draft);
 el('run').onchange=el('minute').onchange=()=>task(draft);
 el('suggest').onclick=e=>{if(e.target.tagName==='BUTTON'){el('text').value=e.target.textContent;el('text').focus();}};
@@ -114,9 +132,12 @@ task(async()=>{
     el('text').placeholder='Ask about devices, readings, trends, past incidents or possible causes';
     el('suggest').replaceChildren(...['Which devices are reporting?', 'What is Pump-01’s temperature?', 'How does Motor-01 temperature in January compare with now? Is the weather affecting it?', 'Has Pump-01 had flow problems before?'].map(q=>element('button',q)));
     el('local').hidden=false;
+    el('tabs').hidden=false;
+    showView();
     el('simulation-links').hidden=false;
     startDeviceIncidents();
-    await startDataExplorer();
+    // The chat does not need the explorer, so its error is shown on its own tab.
+    await startDataExplorer().catch(error=>{ el('data-results').textContent='Devices could not be loaded. Refresh to try again. '+error.message; });
     refreshLocal();
   }
   for(const run of runs) el('run').add(new Option('Run '+run.id+' · '+run.asset,run.id));

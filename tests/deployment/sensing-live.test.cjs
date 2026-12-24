@@ -38,6 +38,10 @@ const find=(device,pattern)=>async()=>(await incidents()).find(i=>i.device===dev
     const page=await browser.newPage({viewport:{width:1250,height:1000}});
     const errors=[];page.on('pageerror',e=>errors.push(e.message));
     await page.goto(base);
+    // Incidents have their own tab, so that they do not cover the conversation.
+    await page.locator('#text').waitFor();
+    assert.equal(await page.locator('#alerts').isVisible(),false);
+    await page.getByRole('link',{name:'Incidents'}).click();
     await page.getByText('Monitoring is working. 5 devices').waitFor();
     await page.getByText(/^Triggers \(/).click();
     // One new threshold trigger, made in the browser.
@@ -77,6 +81,10 @@ const find=(device,pattern)=>async()=>(await incidents()).find(i=>i.device===dev
     assert.ok(!open.some(i=>i.device==='lab-gw'||i.pattern==='Communication outage'&&i.device!=='Motor-01'),'Only Motor-01 is out.');
     assert.equal(open[0].severity,'alarm');
     await page.locator('#alert-counts').getByText('1 alarm').waitFor();
+    await page.getByRole('link',{name:'Chat'}).click();
+    await page.locator('#alerts').waitFor({state:'hidden'});
+    await page.locator('#incident-count').getByText(/^\d+ open$/).waitFor();
+    await page.getByRole('link',{name:'Incidents'}).click();
     const drafted=await until('investigations',async()=>{const rows=(await incidents()).filter(i=>i.origin==='live');return rows.every(i=>i.modelDraft)&&rows},240);
     log('PASS '+drafted.length+' incidents were investigated with '+[...new Set(drafted.flatMap(i=>i.evidence.tools.map(t=>t.name+(t.error?' (error)':''))))].join(', ')+'.');
     if(process.env.SCREENSHOTS)await page.screenshot({path:process.env.SCREENSHOTS+'/alerts.png',fullPage:true});

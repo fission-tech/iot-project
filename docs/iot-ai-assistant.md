@@ -29,6 +29,9 @@ The user set these requirements. They replace any conflicting earlier wording be
 - **Fictional knowledge.** Create detailed fictional PDF documents for the equipment. PDF ingestion and RAG are now in scope.
 - **No ML.** Focus on agentic AI. Predictive ML and model training stay out of scope.
 
+**Separate tabs, 24 December 2026.** The user asked for incidents to move out of the conversations into their own tab, because they are shared and hid the chat. **Incidents** holds alerts, reports, triggers and scout reviews. Once monitoring has answered, its label shows the number of open incidents and any monitoring problem, so both stay visible from the chat.
+*Prototype choice, not yet confirmed by the user:* latest readings, Data Explorer and the equipment documents also moved to a third tab, **Devices and data**, because they pushed the conversation down too.
+
 The [plan](agentic-ai-plan.md) covers how to deliver this. The user approved the foundation phase, then phases 1 to 3 to be built in parallel, on 22 December 2026. These are implemented. Phase 4 is not agreed yet.
 
 ## Starting point and boundaries

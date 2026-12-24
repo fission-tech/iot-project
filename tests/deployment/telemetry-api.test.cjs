@@ -50,7 +50,7 @@ async function get(op,params={}){
  const browser=await chromium.launch({channel:'chrome',headless:true});
  try{
   const page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
-  await page.goto(assistantUrl);
+  await page.goto(new URL('#data',assistantUrl).href);
   await page.waitForFunction(()=>document.querySelector('#data-device').options.length===5);
   await page.selectOption('#data-device','Pump-01');
   await page.selectOption('#data-origin','seed');

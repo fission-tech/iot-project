@@ -36,7 +36,7 @@ async function check() {
     const page = await browser.newPage();
     // Other triggers and the scout can add incidents for other devices.
     const card = id => page.locator('article').filter({ hasText: 'Pump-01 · Incident ' + id + ' ' });
-    await page.goto(base);
+    await page.goto(base + '/#incidents');
     await page.getByRole('heading', { name: 'Live device investigations' }).waitFor();
     await set(normal);
     await delay(33000);

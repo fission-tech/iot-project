@@ -2,7 +2,7 @@
 
 The live assistant watches the simulated devices, opens an incident when a trigger fires, investigates it with the model and shows the report to a human. It never controls equipment. Alerts appear in the app only.
 
-Open the assistant started with `-LocalTelemetry`. The **Alerts** box shows open incidents by severity, whether monitoring works, and an **Acknowledge** button. **Triggers** and **Scout reviews** are below the incident reports.
+Open the assistant started with `-LocalTelemetry` and select the **Incidents** tab. Its label shows the number of open incidents and warns when monitoring has a problem. The **Alerts** box shows open incidents by severity, whether monitoring works, and an **Acknowledge** button. **Triggers** and **Scout reviews** are below the incident reports.
 
 ## Trigger types
 
@@ -22,7 +22,7 @@ Between firing and recovering, the state holds. This gap keeps a value near its 
 
 ## Set up a trigger
 
-1. Open **Triggers** and select **Add trigger**.
+1. On the **Incidents** tab, open **Triggers** and select **Add trigger**.
 2. Choose the type, then the device and metric. Give it a name.
 3. Enter the settings and severity: info, warning or alarm.
 4. Select **Create trigger**. The server checks every value against the device registry and explains what to correct.
