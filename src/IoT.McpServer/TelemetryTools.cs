@@ -28,6 +28,8 @@ public sealed class TelemetryTools(TelemetryQueries data)
         }
     }
     internal static DateTime Now() { var now=DateTime.UtcNow; return now.AddTicks(-(now.Ticks%TimeSpan.TicksPerSecond)); }
+    // "December" asked during December ends now. A period that has not started yet is still refused.
+    internal static DateTime Until(string? to,DateTime now)=>to is null ? now : TelemetryQueries.ParseTime(to) is var end && end>now ? now : end;
     static string Series(string device,string metric)=>TelemetryQueries.Key(device)+"/"+TelemetryQueries.Key(metric);
     // A follow-up about another device or metric keeps the previous window. Asking about the same series again,
     // or after 15 minutes, reads a current one.
@@ -45,7 +47,7 @@ public sealed class TelemetryTools(TelemetryQueries data)
                 Math.Abs((previous.ToUtc-previous.FromUtc).TotalMinutes-minutes)<0.001)
                 return TelemetryQueries.ParseWindow(previous.FromUtc.ToString("O"),previous.ToUtc.ToString("O"),origin,now);
         }
-        var end=toUtc is null ? now : TelemetryQueries.ParseWindow(null,toUtc,origin,now).ToUtc;
+        var end=Until(toUtc,now);
         return TelemetryQueries.ParseWindow(fromUtc??end.AddMinutes(-minutes).ToString("O"),end.ToString("O"),origin,now);
     }
 

@@ -117,7 +117,7 @@ static class AnalysisSqlChecks
         finally { await Execute($"DROP SCHEMA IF EXISTS {schema} CASCADE"); }
     }
 
-    sealed class Registry : HttpMessageHandler
+    internal sealed class Registry : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)
         {

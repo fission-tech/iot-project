@@ -6,14 +6,19 @@ using DeviceSample=IoT.Data.TelemetryQueries.DeviceObservation;
 
 namespace Diagnostics.Lab;
 
-record ScoutMetric(string Metric,string Unit,double? Now,double? Low,double? High,int OutsidePercent,int UnknownPercent,double?[] DailyDifference,string? Side=null);
+record ScoutMetric(string Metric,string Unit,double? Now,double? Low,double? High,int OutsidePercent,int UnknownPercent,double?[] DailyDifference,string? Side=null,
+    // Start of the second-latest five-minute average outside usual, so at least two are this recent.
+    DateTime? LastOutside=null);
 record ScoutDevice(string Device,int CoveragePercent,int Disconnects,string Conditions,ScoutMetric[] Metrics,Dictionary<string,string> Flags);
 
 // Reviews compact summaries on a schedule. Code measures, the model judges, and a finding becomes an investigation for a human to review.
 sealed class Scout(TelemetryQueries data,SensingQueries sensing,UsualRanges usual,LabStore store,ChatModel model,ILogger<Scout> log)
 {
     public const string Pattern="Scout: ";
-    const string DeviceItself="connection";
+    const string DeviceItself="connection",OutsideUsual=" its usual range for ";
+    // An incident closes when this many whole minutes in a row are normal.
+    const int NormalMinutes=5;
+    DateTime nextClose=DateTime.MinValue;
     static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
 
     const string Instructions="""
@@ -61,6 +66,38 @@ sealed class Scout(TelemetryQueries data,SensingQueries sensing,UsualRanges usua
         store.FinishScout(finished with { FinishedUtc=DateTime.UtcNow.ToString("O") });
     }
 
+    // A review looks back a whole day, which is too slow to confirm a repair. Open incidents are checked every minute instead.
+    public async Task CloseNormal(DateTime now,CancellationToken ct)
+    {
+        if(now<nextClose) return;
+        nextClose=now.AddMinutes(1);
+        var from=now.AddMinutes(-NormalMinutes);
+        var open=store.OpenIncidents().Where(i=>i.Pattern.StartsWith(Pattern) && DateTime.Parse(i.StartedUtc,null,System.Globalization.DateTimeStyles.RoundtripKind)<=from).ToArray();
+        if(open.Length==0) return;
+        var devices=await data.Inventory(ct);
+        var outdoor=await usual.Outdoor(devices,from,now,60,ct);
+        var events=await sensing.Events(from,ct);
+        foreach(var i in open)
+        {
+            if(devices.FirstOrDefault(d=>d.Id==i.Device) is not { Enabled:true } device) continue;
+            var minutes=await sensing.Averages(device,from,now,60,ct);
+            if(IsNormal(device,i.Pattern[Pattern.Length..],store.Finding(i.Id),minutes,await usual.For(device,devices,now,ct),outdoor,events)) store.RecoverIncident(i.Device,i.Pattern,now);
+        }
+    }
+
+    public static bool IsNormal(TelemetryQueries.Device device,string metric,string? finding,DeviceSample[] minutes,UsualRange usual,
+        Func<DateTime,double?> outdoor,TelemetryQueries.LifecycleEvent[] events)
+    {
+        if(minutes.Length<NormalMinutes) return false;
+        if(metric==DeviceItself) return !events.Any(e=>e.Device==device.Id && e.Kind=="DDEATH") &&
+            minutes.All(s=>device.Metrics.All(m=>s.Values.GetValueOrDefault(m.Name) is not null));
+        // A slow drift or a reading that does not move can lie inside the usual range. Only a review can tell that it is over.
+        return finding?.Contains(OutsideUsual)==true && device.Metrics.FirstOrDefault(m=>m.Name==metric) is { } measured &&
+            minutes.All(s=>s.Values.GetValueOrDefault(metric) is { } v && usual.For(metric,UsualRange.At(s,outdoor(s.Time))).Range is { } range && !Outside(v,range,Margin(measured.Unit)));
+    }
+
+    static bool Outside(double value,UsualRange.Range range,double margin)=>value>range.High+margin || value<range.Low-margin;
+
     async Task<ScoutRun> Review(ScoutRun run,DateTime now,CancellationToken stoppingToken)
     {
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -106,8 +143,9 @@ sealed class Scout(TelemetryQueries data,SensingQueries sensing,UsualRanges usua
             var judged=day.Where(s=>Value(s,m.Name) is not null).Select(s=>(s.Time,Value:Value(s,m.Name)!.Value,
                 Range:usual.For(m.Name,UsualRange.At(s,outdoor(s.Time))).Range)).ToArray();
             var comparable=judged.Where(j=>j.Range is not null).ToArray();
-            bool Outside((DateTime Time,double Value,UsualRange.Range? Range) j)=>j.Value>j.Range!.High+margin || j.Value<j.Range.Low-margin;
-            var outside=comparable.Count(Outside);
+            bool IsOutside((DateTime Time,double Value,UsualRange.Range? Range) j)=>Outside(j.Value,j.Range!,margin);
+            var outside=comparable.Count(IsOutside);
+            var latest=comparable.Where(IsOutside).TakeLast(2).ToArray();
             var above=comparable.Count(j=>j.Value>j.Range!.High+margin);
             var side=above==outside ? "above" : above==0 ? "below" : "outside";
             var daily=Enumerable.Range(0,7).Select(i=>{
@@ -118,14 +156,14 @@ sealed class Scout(TelemetryQueries data,SensingQueries sensing,UsualRanges usua
             var last=judged.LastOrDefault();
             metrics.Add(new(m.Name,m.Unit,judged.Length==0 ? null : Math.Round(last.Value,1),last.Range?.Low,last.Range?.High,
                 comparable.Length==0 ? 0 : (int)Math.Round(100d*outside/comparable.Length),
-                judged.Length==0 ? 100 : (int)Math.Round(100d*(judged.Length-comparable.Length)/judged.Length),daily,side));
+                judged.Length==0 ? 100 : (int)Math.Round(100d*(judged.Length-comparable.Length)/judged.Length),daily,side,latest.Length==2 ? latest[0].Time : null));
 
             // The weather varies by itself. It explains other readings and is not a finding.
             if(m.Name=="OutdoorTemperature") continue;
             var lastHour=comparable.Where(j=>j.Time>=now.AddHours(-1.1)).ToArray();
             var days=daily.OfType<double>().ToArray();
-            if(lastHour.Count(Outside)>=2 && Outside(lastHour[^1]) || outside>=6 && outside>=comparable.Length*0.05)
-                flags[m.Name]=$"{char.ToUpperInvariant(side[0])}{side[1..]} its usual range for {outside*5} minutes of the last 24 hours.";
+            if(lastHour.Count(IsOutside)>=2 && IsOutside(lastHour[^1]) || outside>=6 && outside>=comparable.Length*0.05)
+                flags[m.Name]=$"{char.ToUpperInvariant(side[0])}{side[1..]}{OutsideUsual}{outside*5} minutes of the last 24 hours.";
             else if(days.Length>=4 && Math.Abs(days[^1]-days[0])>=2*margin && Math.Abs(days[^1])>Math.Abs(days[0]) &&
                 days.Zip(days.Skip(1)).Count(p=>Math.Sign(p.Second-p.First)==Math.Sign(days[^1]-days[0]))>=0.6*(days.Length-1))
                 flags[m.Name]=$"Drifted by {Number(days[^1]-days[0])} {m.Unit} against usual over {days.Length} days.";
@@ -160,12 +198,16 @@ sealed class Scout(TelemetryQueries data,SensingQueries sensing,UsualRanges usua
         var triggers=store.AllTriggers();
         // Triggers that watch the same thing. Their recent incidents already told a human about it.
         bool Watches(Trigger t,string device,string metric)=>(t.Device==device || t.Device==AllDevices) && (metric==DeviceItself ? t.Kind is "outage" or "event" : t.Metric==metric && t.Kind!="outage");
+        // The fault came back after its incident closed. The minutes just before the closure were normal, so an average from then on shows a new fault.
+        // Gaps are left out: the outage trigger reports those as they happen.
+        bool Returned(string device,string metric)=>summaries.FirstOrDefault(d=>d.Device==device)?.Metrics.FirstOrDefault(m=>m.Metric==metric)?.LastOutside is { } last &&
+            store.ClosedUtc(device,Pattern+metric) is { } closed && last>closed.AddMinutes(-NormalMinutes);
         bool Known(string device,string metric)=>
             // Symptoms of a warning or alarm that still waits for a human are left to it. Afterwards the model decides whether a flag is something else.
             open.Any(i=>i.Device==device && !i.Pattern.StartsWith(Pattern) && i.Severity!="info" && i.Waiting) ||
             triggers.Any(t=>Watches(t,device,metric) && (store.RecentlyRaised(device,t.Name,now) || open.Any(i=>i.Device==device && i.Has(t.Name)))) ||
             metric==DeviceItself && triggers.Any(t=>t.Device==Gateway && store.RecentlyRaised(Gateway,t.Name,now)) ||
-            store.RecentlyRaised(device,Pattern+metric,now);
+            store.RecentlyRaised(device,Pattern+metric,now) && !Returned(device,metric);
         foreach(var i in open.Where(i=>i.Pattern.StartsWith(Pattern) && summaries.Any(d=>d.Device==i.Device && d.CoveragePercent>0 && !d.Flags.ContainsKey(i.Pattern[Pattern.Length..]))))
             store.RecoverIncident(i.Device,i.Pattern,now);
         var flagged=summaries.SelectMany(d=>d.Flags.Select(f=>(d.Device,Metric:f.Key))).ToArray();

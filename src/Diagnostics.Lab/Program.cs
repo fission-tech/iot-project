@@ -135,7 +135,8 @@ app.MapPost("/api/chats/{id}/messages",async (string id,Question request,Cancell
     catch (Exception e) when (e is HttpRequestException or InvalidDataException or JsonException or KeyNotFoundException or IOException or ModelContextProtocol.McpException
         || e is OperationCanceledException && !ct.IsCancellationRequested)
     {
-        return Results.Json(new { error="Model or MCP server unavailable, timed out or returned an invalid response. Retry after checking the configured services." },statusCode:503);
+        app.Logger.LogWarning("No answer: the model or MCP server was unavailable, timed out or returned an invalid response ({Kind} {Status}).",e.GetType().Name,(int?)(e as HttpRequestException)?.StatusCode);
+        return Results.Json(new { error="I could not get an answer this time. Please try again in a minute." },statusCode:503);
     }
     finally { if(local)agentBusy.Release(); }
 });

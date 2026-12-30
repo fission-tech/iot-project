@@ -13,5 +13,6 @@ builder.Services.AddSingleton(new HttpClient {BaseAddress=new Uri("http://127.0.
 builder.Services.AddSingleton(s=>new TelemetryQueries(s.GetRequiredService<HttpClient>(),database));
 builder.Services.AddSingleton(new DocumentSearch(database));
 builder.Services.AddSingleton(s=>new AnalysisQueries(s.GetRequiredService<TelemetryQueries>(),database));
+builder.Services.AddSingleton(s=>new CalculationQueries(s.GetRequiredService<TelemetryQueries>(),database));
 builder.Services.AddMcpServer().WithStdioServerTransport().WithToolsFromAssembly();
 await builder.Build().RunAsync();

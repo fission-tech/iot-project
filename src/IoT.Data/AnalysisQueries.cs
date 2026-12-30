@@ -104,6 +104,9 @@ public sealed class AnalysisQueries(TelemetryQueries data,string database)
         string? influenceDevice,string? influenceMetric,CancellationToken ct)
     {
         if(influenceDevice is null != influenceMetric is null) throw new ArgumentException("Give both influenceDevice and influenceMetric, or neither.");
+        // A period against itself, for example live against generated, is no change over time.
+        if(first.FromUtc<second.ToUtc && second.FromUtc<first.ToUtc && (first.FromUtc-second.FromUtc).Duration()<TimeSpan.FromHours(1) && (first.ToUtc-second.ToUtc).Duration()<TimeSpan.FromHours(1) && first.ToUtc-first.FromUtc>TimeSpan.FromHours(2))
+            throw new ArgumentException("Both periods are the same. Use compare_devices to compare devices in one period.");
         var (d,m)=await Find(device,metric,ct);
         (Device Device,Metric Metric)? influence=influenceDevice is null ? null : await Find(influenceDevice,influenceMetric!,ct);
         if(influence?.Metric.Id==m.Id) throw new ArgumentException("Choose an influence other than the metric itself.");

@@ -104,7 +104,7 @@ function startSensing(){
       const edit=element('button','Edit'), toggle=element('button',t.enabled?'Disable':'Enable');
       edit.setAttribute('aria-label','Edit '+t.name+' on '+place(t.device));toggle.setAttribute('aria-label',(t.enabled?'Disable ':'Enable ')+t.name+' on '+place(t.device));
       edit.onclick=()=>{editing=t;openForm()};
-      toggle.onclick=async()=>{try{await send('triggers/'+t.id,'PUT',{enabled:!t.enabled});message.textContent=t.name+(t.enabled?(t.kind==='schedule'?' is off. Incidents it raised stay open until a review finds them normal.':' is off. Its open incidents were closed.'):' is on.')}catch(e){message.textContent=e.message}await refresh()};
+      toggle.onclick=async()=>{try{await send('triggers/'+t.id,'PUT',{enabled:!t.enabled});message.textContent=t.name+(t.enabled?(t.kind==='schedule'?' is off. Incidents it raised still close when their readings are normal again.':' is off. Its open incidents were closed.'):' is on.')}catch(e){message.textContent=e.message}await refresh()};
       actions.append(edit,toggle);
       row.append(name,element('td',describe(t)),state,actions);
       return row;

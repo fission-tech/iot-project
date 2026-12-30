@@ -44,6 +44,9 @@ sealed class DeviceMonitor(TelemetryQueries data,SensingQueries sensing,UsualRan
         using var timer=new PeriodicTimer(TimeSpan.FromSeconds(pollSeconds));
         do
         {
+            try { await scout.CloseNormal(DateTime.UtcNow,stoppingToken); }
+            catch(Exception e) when(!stoppingToken.IsCancellationRequested)
+            { log.LogWarning("Open scout incidents could not be checked ({Kind}). They are checked again in a minute.",e.GetType().Name); }
             try
             {
                 while(await InvestigateNext(DateTime.UtcNow,stoppingToken)) {}

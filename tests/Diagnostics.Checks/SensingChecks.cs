@@ -467,6 +467,59 @@ static class SensingChecks
         store.RecoverIncident("Tank-01","Communication outage",later.AddHours(1));
         That(await Review(gap,later.AddHours(2)) is { AskedModel:false } covered && covered.Result!.Contains("Tank-01 connection"),"A gap that an outage incident reported is not raised again");
 
+        // A returning fault is new, unless a human called the first report wrong.
+        later=later.AddDays(20);
+        ScoutDevice[] Outside(DateTime? last)=>drifting.Select(d=>d with { Metrics=d.Metrics.Select(m=>d.Device=="Pump-02" && m.Metric=="Vibration" ? m with { LastOutside=last } : m).ToArray() }).ToArray();
+        That((await Review(Outside(later),later)).Findings is [{ Incident:not null }],"A fault is raised");
+        var first=store.Incidents().First(i=>i.Pattern=="Scout: Vibration" && i.RecoveredUtc is null).Id;
+        var closed=later.AddHours(1);
+        Recover(closed);
+        That(await Review(Outside(closed.AddMinutes(-10)),closed.AddMinutes(10)) is { AskedModel:false },"Readings from before the closure do not raise it again");
+        That(await Review(Outside(null),closed.AddMinutes(10)) is { AskedModel:false },"Without readings outside usual it is not raised again");
+        That(await Review(Outside(closed.AddMinutes(20)),closed.AddMinutes(40)) is { Findings:[{ Incident:not null }] },"A fault that returns after the closure is raised again");
+        That(await Review(Outside(closed.AddMinutes(20)),closed.AddMinutes(50)) is { AskedModel:false },"It is raised once while it is open");
+        var second=store.Incidents().First(i=>i.Pattern=="Scout: Vibration" && i.RecoveredUtc is null).Id;
+        That(second!=first && store.ReviewIncident(second,"rejected","False alarm.",false),"The second report is rejected");
+        Recover(closed.AddHours(1));
+        That(await Review(Outside(closed.AddHours(2)),closed.AddHours(3)) is { AskedModel:false },"A rejected finding stays quiet");
+
+        // The same from readings. The incident closed an hour ago.
+        async Task<bool> RaisedAgain(string name,Func<DateTime,bool> faulty)
+        {
+            var returning=IncidentChecks.Store(Path.Combine(directory,name+".db"));
+            returning.AddDefaultTriggers(Triggers.Defaults(new ConfigurationBuilder().Build()));
+            var ended=now.AddHours(-1);
+            returning.OpenIncident("Pump-02","Scout: Vibration","warning",now.AddHours(-3),new([],[],now),"Report");
+            returning.RecoverIncident("Pump-02","Scout: Vibration",ended);
+            var pump2=Device("Pump-02");
+            var day=Enumerable.Range(0,288).Select(i=>now.AddDays(-1).AddMinutes(5*i)).Select(t=>new Sample(t,pump2.Metrics.ToDictionary(m=>m.Name,m=>(double?)(m.Name switch {
+                "Load"=>50,"Running"=>1,"Vibration"=>usual["Pump-02"].For("Vibration",new(t,50,true,5)).Range!.Median+(faulty(t) ? 2 : 0),_=>usual["Pump-02"].For(m.Name,new(t,50,true,5)).Range!.Median})))).ToArray();
+            var summary=Scout.Summarize(pump2,day,[],usual["Pump-02"],_=>5,[],now);
+            That(summary.Flags.Keys.SequenceEqual(["Vibration"]),"Only vibration is flagged");
+            returning.QueueScout("Test","*",null,now); var run=returning.ScoutRuns(waiting:true)[0]; returning.StartScout(run.Id);
+            return (await IncidentChecks.Services(returning,new ScoutModel { Answer=Finding("Pump-02","Vibration") }).Scout.Decide(run,[summary],[],Fleet,now,default)).Findings is [{ Incident:not null }];
+        }
+        That(!await RaisedAgain("fixed",t=>t<now.AddMinutes(-65)),"A fixed fault stays quiet although the last day still shows it");
+        That(await RaisedAgain("brief-pause",_=>true),"A fault that paused too briefly for the averages is raised again");
+        That(await RaisedAgain("intermittent",t=>t<now.AddMinutes(-65) || t>=now.AddMinutes(-40) && t<now.AddMinutes(-20)),"A fault that returned is raised again even when it is normal at the time of the review");
+
+        // Five normal minutes close an incident.
+        var pump=Device("Pump-02"); var weather=(DateTime _)=>(double?)5;
+        const string finding2="Temperature 20 °C. Usual is 40–45. Below its usual range for 45 minutes of the last 24 hours.";
+        var typical=usual["Pump-02"].For("Temperature",new(now,50,true,5)).Range!;
+        Sample[] Minutes(double temperature,int count=5,double load=50)=>Enumerable.Range(0,count).Select(i=>new Sample(now.AddMinutes(i-count),
+            pump.Metrics.ToDictionary(m=>m.Name,m=>(double?)(m.Name=="Temperature" ? temperature : m.Name=="Load" ? load : 1)))).ToArray();
+        bool Normal(string metric,string? text,Sample[] minutes,params TelemetryQueries.LifecycleEvent[] events)=>Scout.IsNormal(pump,metric,text,minutes,usual["Pump-02"],weather,events);
+        That(Normal("Temperature",finding2,Minutes(typical.Median)),"Five usual minutes are normal");
+        That(!Normal("Temperature",finding2,Minutes(typical.Median,4)),"Four minutes, or a missing minute, are not enough");
+        That(!Normal("Temperature",finding2,[..Minutes(typical.Median)[..4],Minutes(typical.Low-5)[4]]),"One minute outside usual keeps it open");
+        That(!Normal("Temperature",finding2,Minutes(typical.Median,load:3)),"Conditions without comparable history are not judged");
+        That(!Normal("Temperature","Temperature 42 °C. Usual is 40–45. Moved by 0 °C in 4 hours when about 6 was expected.",Minutes(typical.Median)) &&
+            !Normal("Temperature","Temperature 42 °C. Usual is 40–45. Drifted by 3.1 °C against usual over 7 days.",Minutes(typical.Median)) && !Normal("Temperature",null,Minutes(typical.Median)),"A stuck or drifting reading waits for a review");
+        That(Normal("connection","No readings for 675 minutes of the last 24 hours.",Minutes(0)) && !Normal("connection",null,Minutes(0,3)),"Five minutes with every reading end a gap");
+        That(!Normal("connection",null,Minutes(0),new TelemetryQueries.LifecycleEvent(now.AddMinutes(-2),"Pump-02","DDEATH")) &&
+            Normal("connection",null,Minutes(0),new TelemetryQueries.LifecycleEvent(now.AddMinutes(-2),"Motor-01","DDEATH")),"A disconnect of this device keeps it open");
+
         // Schedule and queue.
         var trigger=store.AllTriggers().Single(t=>t.Kind=="schedule");
         That(store.QueueScout("A","*",trigger.Id,now) is not null && store.QueueScout("B","*",null,now) is null,"One review waits at a time");
@@ -486,6 +539,6 @@ static class SensingChecks
         store.QueueScout("Lost","*",null,now); store.StartScout(store.ScoutRuns(waiting:true)[0].Id);
         await scout.RunNext(now.AddMinutes(65),default);
         That(store.QueueScout("Next","*",null,now) is not null,"A review that could not save its result does not block the next one");
-        Console.WriteLine($"PASS: scout summaries, no-finding result, refusals, repeats and schedule. A full summary is about {Scout.Tokens(Scout.Describe(drifting).Length)} tokens.");
+        Console.WriteLine($"PASS: scout summaries, no-finding result, refusals, repeats, returning faults, closing and schedule. A full summary is about {Scout.Tokens(Scout.Describe(drifting).Length)} tokens.");
     }
 }

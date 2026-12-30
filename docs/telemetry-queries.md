@@ -50,6 +50,40 @@ Two devices are aligned in 15-minute slots for generated history and one-minute 
 
 A live period of an hour does not average out the daily cycle, and results say so. Nearby samples are not independent, so no significance is claimed. Correlation does not prove cause.
 
+## Queries written by the model
+
+`CalculationQueries.cs` runs one SELECT that the model wrote, for the `calculate` tool. It has no GET route. The model names the devices, the metrics, the period and the source. The host resolves them, and the query sees one prepared table with only those readings:
+
+| Column | Content |
+| --- | --- |
+| time | When the reading was taken. Days, months and hours follow the user's timezone |
+| slot | The same for readings of different devices in one polling interval |
+| device | The device's name |
+| hours | The time one row stands for: a quarter of an hour in the generated year, the polling interval for live data. `sum(hours)` is a duration |
+| one per metric | For example `temperature`, `load` or `outdoor_temperature`. Only good, finite values |
+
+Limits on what a query can reach:
+
+- It must be one SELECT of at most 1,500 characters and may call only listed functions. Comments, schema names, `pg_` names and recursion are refused.
+- It runs in a read-only transaction with an empty search path, so only the prepared table can be found.
+- It stops after 10 seconds. At most 60 rows, 8 columns and 3,500 characters come back.
+- The database login can only read. It cannot reach the simulation truth.
+
+Some queries look right but give a wrong answer. They are refused with a hint, and the model can correct them:
+
+- A device name that was not selected, or a changed one such as `lower(device)`. It would match nothing and look like "never happened".
+- A limit on time in WHERE, such as a date, a month or "the last 7 days". The stated period would then be wrong. Repeating the stated period, hours of the day and weekdays are allowed, and so is limiting one column to a month with FILTER, to compare two months.
+- `max(time)` beside `max(temperature)`. That is the end of the data, not the time of the highest value.
+- A number written into the query as a result, and result columns without a name.
+
+The result lists the devices, metrics, period, limits such as "temperature above 45" and the share of missing readings. When a limit, a month or a device belongs to one column only, the result says which. Months are listed only when they are whole and clear from the query. A selected device without readings is an error, not a zero. Units follow from the column names and are left open when that is not certain.
+
+Known gaps: a subquery that sorts by time and has a LIMIT, or numbers its rows, can still shorten the period. A fixed number inside a longer calculation is not noticed.
+
+A live reading stands for one polling interval, so durations assume the current interval. Missing readings make a duration too short.
+
+## Incidents
+
 Incident search opens the assistant's SQLite store read-only. The host passes its path in `IOT_INCIDENT_DATABASE`. It returns the report, decision, review note and whether the incident is live or fictional. Reports and notes are cut to 280 characters.
 
 ## Bounds and errors
@@ -60,7 +94,7 @@ Incident search opens the assistant's SQLite store read-only. The host passes it
 - History limit is 1–500, default 500. A separate truncation flag indicates more observations. Summary calculations cover the complete window regardless of this display limit.
 - Comparison accepts 2–8 distinct devices with matching units and metric kind.
 - Invalid requests return 400, unknown resources 404 and unavailable registry/database dependencies 503. A database outage does not prevent reading registry inventory.
-- The APIs expose no SQL execution or writes. The existing SELECT-only database role cannot access simulation truth.
+- The APIs expose no SQL execution or writes. Only the MCP tool `calculate` runs a query from the model. The existing SELECT-only database role cannot access simulation truth.
 
 Example in PowerShell:
 
@@ -79,6 +113,6 @@ For a historical query, use UTC timestamps or URL-encode offsets containing a pl
 node tests/deployment/telemetry-api.test.cjs
 ```
 
-The first creates and removes isolated PostgreSQL schemas. It checks SQL arithmetic, including the period analysis, against hand-computed values without a model. It also covers timezone offsets, boundaries, missing/bad/non-finite values, duplicate slots, limits, renames, source and gateway isolation, comparisons and SELECT-only permissions. The second checks live APIs, the explorer, error responses and a disposable app with an unavailable database. Neither changes existing readings or simulator controls.
+The first creates and removes isolated PostgreSQL schemas. It checks SQL arithmetic, including the period analysis and queries as a model writes them, against hand-computed values without a model. It tries to reach other tables, functions and writes through a query, and checks that a heavy query is stopped. It also covers timezone offsets, boundaries, missing/bad/non-finite values, duplicate slots, limits, renames, source and gateway isolation, comparisons and SELECT-only permissions. The second checks live APIs, the explorer, error responses and a disposable app with an unavailable database. Neither changes existing readings or simulator controls.
 
 Implementation references include PostgreSQL's [timezone-aware timestamps](https://www.postgresql.org/docs/17/datatype-datetime.html) and [aggregate functions](https://www.postgresql.org/docs/17/functions-aggregate.html).

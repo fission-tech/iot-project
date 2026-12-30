@@ -120,6 +120,13 @@ sealed partial class LabStore
         SELECT 1 FROM device_incidents WHERE device=$p0 AND pattern=$p1 AND (recovered IS NULL OR recovered>$p2 OR reviewed>$p2) LIMIT 1
         """,_=>true,device,pattern,now.AddDays(-3).ToString("O")).Count>0;
 
+    // When the latest incident of this pattern closed. Null while it is open and after a human rejected it.
+    public DateTime? ClosedUtc(string device,string pattern)=>Query("""
+        SELECT CASE WHEN decision IS NOT 'rejected' THEN recovered END FROM device_incidents WHERE device=$p0 AND pattern=$p1 ORDER BY started DESC,id DESC LIMIT 1
+        """,r=>Text(r,0),device,pattern).FirstOrDefault() is { } closed ? Utc(closed) : null;
+
+    public string? Finding(long id)=>Query("SELECT json_extract(evidence,'$.finding') FROM device_incidents WHERE id=$p0",r=>Text(r,0),id).FirstOrDefault();
+
     public object[] PastReviews(string device)=>Query("""
         SELECT pattern,started,decision,note FROM device_incidents WHERE device=$p0 AND reviewed IS NOT NULL ORDER BY started DESC LIMIT 3
         """,r=>(object)new {pattern=r.GetString(0),date=r.GetString(1)[..10],decision=r.GetString(2),note=Text(r,3)},device).ToArray();

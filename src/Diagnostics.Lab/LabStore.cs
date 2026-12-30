@@ -131,7 +131,11 @@ sealed partial class LabStore(string path)
         using var cmd=Command(db,"SELECT turn_index,reply_json FROM agent_turns WHERE chat=$p0 ORDER BY turn_index",id);
         using var rows=cmd.ExecuteReader();
         var result=new List<object>();
-        while(rows.Read()) result.Add(new {turnIndex=rows.GetInt32(0),tools=System.Text.Json.JsonSerializer.Deserialize<AgentReply>(rows.GetString(1))!.Tools});
+        while(rows.Read())
+        {
+            var tools=System.Text.Json.JsonSerializer.Deserialize<AgentReply>(rows.GetString(1))!.Tools;
+            result.Add(new {turnIndex=rows.GetInt32(0),tools,how=ToolAnswer.How(tools)});
+        }
         return result.ToArray();
     }
 

@@ -1,6 +1,6 @@
 # Milestone 3 — MCP and conversational tools
 
-The local assistant uses native model tool calls and the official MCP C# SDK over stdio. It reuses the data functions tested in Milestone 2 and adds analysis tools for reasoned answers. No device control, SQL execution or predictive tools are exposed.
+The local assistant uses native model tool calls and the official MCP C# SDK over stdio. It reuses the data functions tested in Milestone 2 and adds analysis tools for reasoned answers. No device control or predictive tools are exposed. The model may write one kind of query, which can only read prepared readings.
 
 ## Projects
 
@@ -30,7 +30,7 @@ Chat → Agent Host ↔ local llama.cpp model
 
 The launcher builds the MCP server through its project reference and uses the existing local services. It supplies the SELECT-only database connection through environment variables. Credentials do not go into model messages or command-line arguments. The model runs on loopback port 11439. New model processes enable llama.cpp Jinja tool handling.
 
-Open [the assistant](http://127.0.0.1:5400). Expand **Tools used** beneath an answer to inspect arguments, actual tool result, execution time and error state. Data Explorer remains available on the **Devices and data** tab for independent verification.
+Open [the assistant](http://127.0.0.1:5400). Expand **How I worked this out** beneath an answer to see in plain words what was read, for which period and with which figures. **Technical details** inside it holds the arguments, actual tool result, execution time and error state. Data Explorer remains available on the **Devices and data** tab for independent verification.
 
 Set `GROQ_API_KEY` in the process or Windows user environment and run `./scripts/Start-DiagnosticsLab.ps1 -LocalTelemetry`. Groq is the default and uses `openai/gpt-oss-20b`. Add `-ModelProvider local` for local Qwen, or `-Port 5410` to run alongside an existing assistant. For replay, omit `-LocalTelemetry`. The key is added only to the HTTPS authorization header. The launcher skips the local inference runtime in Groq mode.
 
@@ -73,10 +73,11 @@ The model requests tools and arguments. The .NET host checks the request against
 | compare_periods | One metric in two periods, each with its own source, with a same-load comparison and the share of the change explained by another metric |
 | get_trend | Averages per hour, day or week with a slope, up to 62 points |
 | correlate_metrics | Relationship between two metrics, also with load held constant |
+| calculate | Any other number: totals, rankings, medians, counts, hours above a value, values per month or hour. The model writes the query and the database calculates |
 | search_incidents | Past and current incident reports with review notes, 1–8 per call |
 | search_documents | Optional. Used when the MCP server offers it |
 
-[Period analysis](telemetry-queries.md#period-analysis) explains the calculations. The host requires every tool above except `search_documents`.
+[Period analysis](telemetry-queries.md#period-analysis) and [Queries written by the model](telemetry-queries.md#queries-written-by-the-model) explain the calculations. The host requires every tool above except `search_documents`.
 
 Device and metric names ignore case, spaces, punctuation and leading zeros. A metric needs no device when only one device has it. Errors list the valid names, and the host asks the model to try again once before it gives up.
 
@@ -92,6 +93,7 @@ Example questions:
 - Which metrics does Tank-01 support?
 - How does Motor-01 temperature in January compare with now? Is the weather affecting it?
 - Is Pump-01 flow falling over the last month?
+- How many hours was Pump-01 above 45 °C in January 2026? Which month was the hottest?
 - Has Pump-01 had flow problems before?
 - How does data flow through this application?
 
@@ -101,23 +103,32 @@ For seed questions, supply its available time window from Data Explorer. A perio
 
 The model receives tool descriptions, current UTC/local time and bounded conversation context. It selects functions and arguments. The host validates allowed names and argument schemas, calls MCP and sends the results back. This replaces the earlier status-question regex and unrestricted latest-reading prompt.
 
-The model writes the answer. Simple questions get one to three sentences. Why, comparison and influence questions get **Findings**, **Hypothesis** and **Limits**. All calculations happen in SQL or C#.
+The readers are older, non-technical people. The model writes the answer in everyday words: first the answer itself, then a short explanation of what it means, the likely reason and what to check. Tool names, raw results, UTC times and words such as coverage, slope or correlation do not belong in an answer. All calculations happen in SQL or C#. The model may write the SQL for `calculate`, but it never works out a number itself.
+
+For a comparison the host writes the first sentence itself, such as "Pump-01 had the higher average temperature in the last hour: 43.7 °C, compared with 38.8 °C for Pump-02." It removes a repetition of that sentence from the model's text, but only if the repetition adds no new word or figure. When the model gives a reason for a difference, the host adds that this is likely, not proven. Below an answer that uses generated history or fictional incidents, the host adds a line such as "The readings in January 2026 are made-up practice data, not live readings." Citations such as `[D1]` are checked and then shown as a source line below the answer.
+
+**How I worked this out** names the source, live readings or generated practice data, the period, the figures and any missing readings. The host writes it from the saved tool results, so it also works for older conversations.
 
 Small models can misquote correct results, so the host checks the text before showing it:
 
 | Checked | Rule |
 | --- | --- |
-| Numbers | Must match a tool result after rounding, with a matching unit. Simple differences between the same statistic are allowed. Numbers typed by the user or chosen as tool arguments are not evidence for a measurement. Numbers from a person's incident report may only be quoted as a past report |
-| Dates, times and durations | Must match a returned time in UTC or local time, or the length of a queried window |
+| Numbers | Must match a tool result after rounding, with a matching unit. Simple differences between the same statistic are allowed. Numbers typed by the user or chosen as tool arguments are not evidence for a measurement. A limit used in a query may be repeated in the same direction, such as "above 45 °C", but not as an average. Numbers from a person's incident report may only be quoted as a past report |
+| Dates, times and durations | Must match a returned time, or the length of a queried window. A clock time must be the user's local time unless it says UTC |
 | Device names, counts and states | Names must exist in the results. Counts must match a listed set of results. Running, stopped and reporting must agree with the status result |
-| Citations | `[D1]` must be a returned passage. A number found only in a document must cite that passage. The host prints the document, section and page |
-| Causes | After a correlation or influence result, a cause must be labelled as a hypothesis |
+| Citations | `[D1]` must be a returned passage. A number found only in a document must cite that passage. If the model forgot the citation, the correction request names the passage. The host never adds a citation itself, because a limit from a manual could then pass as a reading. The host prints the document, section and page |
+| Normal ranges and limits | Need a passage from a manual. Without one the answer cannot say that a value is outside or within its normal range. When the user asks whether something is normal, safe or too hot, the host sends the model to the manuals once |
+| How often or how long | Averages, lowest and highest values cannot show that something was hot "more often". A `calculate` result can |
+| Calculations | Each number belongs to the device, month or weekday of its row or column, and must be quoted for that one. A value that covers only some readings, such as those at a high load, needs its condition in the same sentence. "Warmer than", "the hottest", "running" and "most of the month" must agree with the result. Months, weekdays and hours without a number must be in the result or the question |
+| Causes | After a correlation, a comparison or a calculation, a sentence that states a cause must say probably, may or similar |
+| Tool names | Must not appear |
+| Hard words | Technical words that the user did not use lead to one request for simpler wording. If that does not help, the correct answer is still shown |
 
-If a check fails, the model gets one chance to correct the answer. If that fails too, or the model becomes unavailable after its tool calls, the answer shows the formatted tool results with a short note. An answer that uses only earlier results in the conversation says so.
+If a check fails, the model gets one chance to correct the answer. If that fails too, the host shows the text up to the first paragraph with an unsupported value and says that the answer is not complete. If that is the first paragraph or a row of a list, or if the model becomes unavailable after its tool calls, the answer is the main result in one or two plain sentences written by the host. Raw results never replace an answer. An answer that uses only earlier results in the conversation says so.
 
-The check cannot judge reasoning. A correct number can still be used for the wrong period, device or direction, and wording without numbers is mostly unchecked. For comparisons, the host therefore prints the measured averages, periods and signed changes itself, above the model's text. If the two disagree, trust the "Measured" lines. Effects of weather and load are estimates. Equipment that is still warming up counts as running at the same load. A long list of readings can match a wrong number by chance. Tool selection can also be wrong, so the visible evidence remains important.
+The check cannot judge reasoning, and it cannot tell whether a query asks the right question. A sentence that names no device can also borrow the wrong one from the sentence before it. **How I worked this out** therefore names the devices, measurements, period and limits of a calculation, and its technical details hold the query. A correct number can still be used for the wrong period, device or direction, and wording without numbers is mostly unchecked. The difference between two months can be quoted the wrong way round. Swapped values can pass in rare wordings, such as "Pump-02 (46.4 °C) was close to Motor-01 (45.3 °C)". If the name of a result column does not say what was measured, a missing condition is not noticed. Some correct wordings are rejected, and then the host's own sentence appears. For comparisons, the host therefore states the outcome itself, above the model's text. If the two disagree, trust the first sentence. Effects of weather and load are estimates. Equipment that is still warming up counts as running at the same load. A long list of readings can match a wrong number by chance. Tool selection can also be wrong, so the visible evidence remains important.
 
-Each turn allows six calls, a 120-second total timeout and 8,000 characters of evidence. Large requests receive a message to narrow the question. When Groq reports a rate limit with a wait of up to 45 seconds, the host waits and retries that request once.
+Each turn allows six calls, a 120-second total timeout and 8,000 characters of evidence. Large requests receive a message to narrow the question. When Groq reports a rate limit with a wait of up to 45 seconds, the host waits and retries that request once. It also retries once when Groq refuses the model's reply with status 400, which happens with malformed tool calls. A period that ends in the future, such as all of December during December, ends now.
 
 A question with one tool call sends about 14,000 to 16,000 characters over two requests. That is an estimated 4,000 to 5,000 tokens, plus the written answer. A correction adds about 1,300 tokens. Earlier turns add up to 1,700 per request. On a free tier of 8,000 tokens per minute, that is roughly one question a minute. Unknown tools and arguments are rejected. Failed tools do not authorize invented answers.
 
@@ -132,11 +143,14 @@ One local answer runs at a time. Concurrent submissions receive a retry message.
 ~~~powershell
 ./scripts/Test-Assistant.ps1
 ./scripts/Test-Telemetry.ps1
+node tests/deployment/calculation-live.test.cjs
 node tests/deployment/telemetry-api.test.cjs
 node tests/IoT.Checks/diagnostics-lab.cjs
 ~~~
 
 Scripted-model tests use actual stdio MCP and a SELECT-only connection. They cover discovery, invocation, follow-ups, corrected and rejected answers, persistence, invalid/forbidden calls, bounds, call limits, malformed output, timeout and recovery. `dotnet run --project tests/Diagnostics.Checks` covers the answer checks offline. Real-model checks separately verify native tool selection and answers against evidence.
+
+`calculation-live.test.cjs` asks the running assistant 30 calculation questions with known answers, three of which have no data. `Test-Assistant.ps1` runs a correct query for the other 27 without a model. One run with a real model needs about 70 requests, most of the free daily quota.
 
 With the local assistant running, use `node tests/deployment/assistant-live.test.cjs` for real-model checks. This temporarily stops Pump-01 to verify stopped versus reporting, then restores its controls. It also creates saved test conversations. Run it while the local model is otherwise idle.
 

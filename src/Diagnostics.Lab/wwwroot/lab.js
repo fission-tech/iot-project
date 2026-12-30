@@ -29,12 +29,14 @@ function element(type, text, cls) {
   if (cls) node.className = cls;
   return node;
 }
-function renderTurn(turn,tools) {
+function renderTurn(turn,tools,how) {
   const box = element('article','','assistant'===turn.role?'reply':'question');
   box.append(element('span',turn.role==='user'?'You':'Assistant','role'),element('p',turn.content,'body'));
   if(tools?.length) {
     const details=element('details','');
-    details.append(element('summary','Tools used ('+tools.length+')'),element('pre',JSON.stringify(tools,null,2)));
+    const technical=element('details','');
+    technical.append(element('summary','Technical details'),element('pre',JSON.stringify(tools,null,2)));
+    details.append(element('summary','How I worked this out'),element('p',how||'I could not find matching data.','body'),technical);
     box.append(details);
   }
   el('messages').append(box);
@@ -66,7 +68,7 @@ async function openThread(id) {
   el('run').value=chat.run;
   el('minute').value=chat.minute;
   el('messages').replaceChildren();
-  messages.forEach((turn,i)=>renderTurn(turn,evidence.find(e=>e.turnIndex===i)?.tools));
+  messages.forEach((turn,i)=>{ const found=evidence.find(e=>e.turnIndex===i); renderTurn(turn,found?.tools,found?.how); });
   el('suggest').hidden=messages.length>0;
   await report();
   await list();

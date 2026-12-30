@@ -56,7 +56,7 @@ sealed class ChatModel
         if (IsCloud && response.StatusCode == HttpStatusCode.TooManyRequests)
         {
             var wait = response.Headers.RetryAfter?.Delta;
-            throw new GroqRequestException(429, "Groq rate limit or free quota reached. "+(wait is { TotalMinutes: > 1 } w ? $"Try again in about {Math.Ceiling(w.TotalMinutes):0} minutes." : "Retry later."), wait);
+            throw new GroqRequestException(429, "The AI service has reached its limit for now. "+(wait is { TotalMinutes: > 1 } w ? $"Please try again in about {Math.Ceiling(w.TotalMinutes):0} minutes." : "Please try again in a minute."), wait);
         }
         if (IsCloud && response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             throw new GroqRequestException(503, "Groq rejected the assistant credentials or model access. Check the server configuration.");

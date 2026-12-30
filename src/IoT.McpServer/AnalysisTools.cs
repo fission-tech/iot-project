@@ -11,7 +11,7 @@ public sealed class AnalysisTools(AnalysisQueries data)
     static TelemetryQueries.Window Window(string? from,string? to,string origin,TimeSpan recent)
     {
         var now=TelemetryTools.Now();
-        var end=Given(to) is { } text ? TelemetryQueries.ParseWindow(null,text,origin,now).ToUtc : now;
+        var end=TelemetryTools.Until(Given(to),now);
         return TelemetryQueries.ParseWindow(Given(from) ?? (end-recent).ToString("O"),end.ToString("O"),origin,now);
     }
     // Longer relative windows start at midnight UTC, which gives whole days.

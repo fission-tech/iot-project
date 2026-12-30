@@ -32,6 +32,19 @@ The user set these requirements. They replace any conflicting earlier wording be
 **Separate tabs, 24 December 2026.** The user asked for incidents to move out of the conversations into their own tab, because they are shared and hid the chat. **Incidents** holds alerts, reports, triggers and scout reviews. Once monitoring has answered, its label shows the number of open incidents and any monitoring problem, so both stay visible from the chat.
 *Prototype choice, not yet confirmed by the user:* latest readings, Data Explorer and the equipment documents also moved to a third tab, **Devices and data**, because they pushed the conversation down too.
 
+**Closing scout incidents, 24 December 2026.** The user decided that an incident raised by the scout closes once the last five minutes look normal. Before, it waited for a review with a clean 24 hours.
+*Prototype choices, not yet confirmed by the user:* findings about slow drift or a reading that does not move still wait for a review, because they can look normal for five minutes. A reading that leaves its usual range again after its incident closed can be raised again at once. Repeated connection gaps and rejected findings stay quiet for three days, so a gap that no outage trigger saw is not reported again in that time.
+
+**Open questions, charts and reasoning, 28 December 2026.** The user set these requirements for the assistant. The main audience is older, non-technical people. The user approved step 1 of the plan, simple answers, and step 2, calculations with queries written by the model. Both are implemented. The measure for step 2, at least 27 of 30 test questions right, is still open. The rest is not built yet.
+- Handle calculation and aggregation questions in general, without a separate tool for every type of question.
+- Create charts, such as line and bar charts, from the data on request.
+- Answer open questions such as "What happened in the week of 3 January?" by finding the relevant data and reasoning over it, not by repeating one tool's output.
+- Give simple, easy answers that properly explain the result. Never paste raw tool output or tool names.
+
+With step 2 the user agreed to one read-only query tool, `calculate`. The model writes the query, and the database runs it and calculates. The earlier rule that the model never calculates became: every number comes from a query result, and the model never works numbers out in its head.
+
+*Proposed, not agreed:* the other steps of [the plan](assistant-answers-plan.md), with one chart tool whose data comes from those queries, more investigation steps per question, and a stronger model.
+
 The [plan](agentic-ai-plan.md) covers how to deliver this. The user approved the foundation phase, then phases 1 to 3 to be built in parallel, on 22 December 2026. These are implemented. Phase 4 is not agreed yet.
 
 ## Starting point and boundaries
@@ -83,9 +96,9 @@ Milestone 1 implementation includes local editable controls, independent device 
 
 Milestone 2 implements [read-only inventory, status, latest readings, historical windows, summaries and comparisons](telemetry-queries.md), with a small Data Explorer. Functions are ready to expose through MCP. Current chat retains its latest-reading/status behaviour. Historical tool calling remains Milestone 3.
 
-Milestone 3 uses [the approved architecture](ai-assistant.md): existing Diagnostics.Lab as Agent Host, a separate IoT.McpServer stdio application and IoT.Data shared library. It started with six read-only tools that reuse M2 functions. Phases 1 and 2 added `compare_periods`, `get_trend`, `correlate_metrics`, `search_incidents` and `search_documents`. Tool calls, results and bounded follow-up context are persisted.
+Milestone 3 uses [the approved architecture](ai-assistant.md): existing Diagnostics.Lab as Agent Host, a separate IoT.McpServer stdio application and IoT.Data shared library. It started with six read-only tools that reuse M2 functions. Phases 1 and 2 added `compare_periods`, `get_trend`, `correlate_metrics`, `search_incidents` and `search_documents`. On 28 December 2026 `calculate` was added. Tool calls, results and bounded follow-up context are persisted.
 
-The model selects tools and arguments for questions about telemetry. It can select predefined replies for greetings, questions about the assistant, and clarifications without requesting telemetry. The host renders those replies. Since phase 2 the model writes the other answers, because reasoning needs its own words. The host checks their numbers, dates, names, counts, states and citations against the tool results, asks once for a correction, and otherwise shows the formatted results. For comparisons it prints the measured figures itself. This uses no question-pattern routing. Evidence stays visible in the chat, and model tool selection remains a limitation to evaluate.
+The model selects tools and arguments for questions about telemetry. It can select predefined replies for greetings, questions about the assistant, and clarifications without requesting telemetry. The host renders those replies. Since phase 2 the model writes the other answers, because reasoning needs its own words. The host checks their numbers, dates, names, counts, states and citations against the tool results, asks once for a correction, and otherwise shows only the supported part or the main result in plain words. For comparisons it states the outcome itself. Since 28 December 2026 answers use plain words, and the figures and technical details are behind **How I worked this out**. This uses no question-pattern routing. Evidence stays visible in the chat, and model tool selection remains a limitation to evaluate.
 
 Agree each step with the user, reuse what works and verify it independently before building on it. Keep components simple and separable. Avoid adding infrastructure without a demonstrated need.
 
