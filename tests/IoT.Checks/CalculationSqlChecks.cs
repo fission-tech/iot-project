@@ -33,6 +33,8 @@ static class CalculationSqlChecks
         Add("simulated_history",123,"Motor-01","t","'NaN'");
         for(int i=0;i<6;i++) Add("readings",i/6.0,"Motor-01","t",i<3 ? "40" : "50");
         Add("readings",0.99,"Motor-01","t","999",origin:"seed");
+        // Live readings begin an hour before the generated ones.
+        Add("readings",-60,"Motor-01","t","30");
         try
         {
             await Execute($"""
@@ -50,7 +52,8 @@ static class CalculationSqlChecks
                 """);
             var database=new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("TELEMETRY_TEST_READER")) {SearchPath=schema,Pooling=false}.ConnectionString;
             using var registry=new HttpClient(new AnalysisSqlChecks.Registry()) {BaseAddress=new Uri("http://fixture")};
-            var calculations=new CalculationQueries(new TelemetryQueries(registry,database),database);
+            var telemetry=new TelemetryQueries(registry,database);
+            var calculations=new CalculationQueries(telemetry,database);
             var two=TelemetryQueries.ParseWindow(At(0),At(2880),"history");
             var first=TelemetryQueries.ParseWindow(At(0),At(1440),"history");
             var live=TelemetryQueries.ParseWindow(At(0),At(1),"mqtt");
@@ -98,7 +101,7 @@ static class CalculationSqlChecks
             Check(none.GetProperty("note").GetString()!.Contains("duration is 0") && none.GetProperty("coveragePercent").GetDouble()==8.3,"Nothing matched, although there are readings: "+none);
             var unknown=await Read("SELECT sum(hours) FILTER (WHERE time>='2020-03-01') AS hours_in_march FROM readings");
             Check(unknown.GetProperty("note").GetString()!.Contains("unknown, not 0"),"A date without readings is not a zero: "+unknown);
-            var described=await Read("SELECT device, sum(hours) AS hours_above_45, avg(temperature) AS average_temperature, 100*sum(hours)/4 AS percent_of_time, sum(temperature) AS total_temperature, count(*) AS n, sum(load*hours*60) AS litres FROM readings WHERE temperature>45 GROUP BY device",metrics:both);
+            var described=await Read("SELECT device, sum(hours) AS hours_above_45, avg(temperature) AS average_temperature_above_45, 100*sum(hours)/4 AS percent_of_time_above_45, sum(temperature) AS total_temperature_above_45, count(*) AS n_above_45, sum(load*hours*60) AS litres_above_45 FROM readings WHERE temperature>45 GROUP BY device",metrics:both);
             Check(string.Join('|',described.GetProperty("columns").EnumerateArray().Select(c=>c.GetProperty("unit").GetString() ?? "?"))=="?|hours|°C|%|?|?|litres" &&
                 described.GetProperty("devices").GetRawText()=="[\"Motor-01\"]" && described.GetProperty("metrics").GetRawText()=="[\"Temperature\",\"Load\"]","Units and what was read: "+described);
             string Limits(JsonElement r)=>r.GetProperty("conditions").ValueKind==JsonValueKind.Null ? "" : string.Join('|',r.GetProperty("conditions").EnumerateArray().Select(c=>$"{c.GetProperty("Column")}{c.GetProperty("Operator")}{c.GetProperty("Value")}{c.GetProperty("Unit")}"));
@@ -126,9 +129,61 @@ static class CalculationSqlChecks
             Check((await Read("SELECT avg(temperature) AS average_temperature FROM readings WHERE extract(hour FROM time)>=1")).GetProperty("partly").GetRawText()=="[\"*\"]","Some hours only");
             var owners=await Read("SELECT avg(temperature) AS average_temperature, max(outdoor_temperature) AS highest_outdoor_temperature FROM readings",devices:pair,metrics:mixed);
             Check(owners.GetProperty("columns")[0].GetProperty("device").GetString()=="Motor-01" && owners.GetProperty("columns")[1].GetProperty("device").GetString()=="Weather-01" && owners.GetProperty("measured").GetArrayLength()==2,"Each column has its device: "+owners);
+            // Limited for one column, for all of them by name, or without any claim in a name.
+            await Gives("[[12000,2.25]]","SELECT sum(temperature*hours*60) AS litres, sum(hours) FILTER (WHERE temperature>45) AS hours_above_45 FROM readings");
+            await Gives("[[60,2.25]]","SELECT min(temperature)+10 AS lowest_while_above_45, sum(hours) AS hours_above_45 FROM readings WHERE temperature>45");
+            await Gives("[[90,20]]","SELECT max(temperature) AS highest_temperature, min(temperature)-30 AS lowest_temperature FROM readings WHERE temperature>45");
+            await Gives("[[50]]","SELECT avg(load) AS average_load_percent FROM readings",metrics:["Load"]);
+            // The period may be repeated in the query, also with midnight UTC.
+            await Gives("[[50]]","SELECT avg(temperature) AS average_temperature FROM readings WHERE time>='2020-01-01T00:00:00Z' AND time<'2020-01-03T00:00:00Z'");
+            await Gives("[[50]]","SELECT avg(r.temperature) AS average_temperature FROM readings r WHERE r.time BETWEEN '2020-01-01 00:00:00+00' AND '2020-01-03'");
+            // Charts: which columns are the axis, the lines and the figures. A shape that cannot be drawn goes back with a hint.
+            async Task<string> Drawn(string chart,string sql,TelemetryQueries.Window? window=null,string[]? devices=null,string[]? metrics=null)
+            {
+                try
+                {
+                    var c=JsonSerializer.SerializeToElement(await calculations.Run(sql,devices ?? motor,metrics ?? t,window ?? two,default,chart)).GetProperty("chart");
+                    return $"{c.GetProperty("Type")}|{c.GetProperty("X")}|{c.GetProperty("Split")}|{c.GetProperty("Values").GetRawText()}";
+                }
+                catch(ArgumentException e) { return e.Message; }
+            }
+            const string hourly="extract(hour FROM time) AS hour_of_day",daily="date_trunc('day',time) AS day",mean="avg(temperature) AS average_temperature";
+            foreach(var (chart,sql,expected) in new[] {
+                ("line","SELECT slot, avg(temperature) AS average_temperature FROM readings GROUP BY 1","line|0||[1]"),("LINE","SELECT time, temperature, 100-temperature AS temperature_difference FROM readings","line|0||[1,2]"),
+                ("bar",$"SELECT {daily}, {hourly}, {mean} FROM readings GROUP BY 1,2","bar|0|1|[2]"),("bar",$"SELECT {hourly}, device, {mean} FROM readings GROUP BY 1,2","bar|0|1|[2]"),("bar","SELECT min(temperature) AS lowest_temperature, max(temperature) AS highest_temperature FROM readings","bar|||[0,1]"),
+                ("scatter","SELECT slot, avg(temperature) AS average_temperature, avg(load) AS average_load FROM readings GROUP BY 1","scatter|||[1,2]"),
+                ("pie",$"SELECT {daily}, {mean} FROM readings GROUP BY 1","line, bar or scatter"),("line",$"SELECT {daily}, {mean} FROM readings GROUP BY 1","at least 3 points"),("bar",$"SELECT {mean} FROM readings","One figure needs no chart"),
+                ("line",$"SELECT CASE WHEN temperature<30 THEN 'cool' WHEN temperature<60 THEN 'warm' ELSE 'hot' END AS level, {mean} FROM readings GROUP BY 1","Use bar to compare names"),("bar",$"SELECT {daily}, avg(temperature) AS average_temperature, avg(load) AS average_load FROM readings GROUP BY 1","average_temperature is in °C and average_load in %"),
+                ("bar",$"SELECT {daily}, sum(temperature) AS sum_of_values FROM readings GROUP BY 1","Name sum_of_values after what it measures"),("bar",$"SELECT {daily}, temperature FROM readings","several rows for the same day"),("scatter",$"SELECT {daily}, {mean} FROM readings GROUP BY 1","two figures"),
+                ("line","SELECT avg(temperature) AS average_temperature, min(temperature) AS lowest_temperature FROM readings GROUP BY slot","Start with the column for the axis")})
+            {
+                var got=await Drawn(chart,sql,metrics:both);
+                Check(expected.Contains('|') ? got==expected : got.Contains(expected),$"{chart} {sql} gave {got}");
+            }
+            async Task<bool> Whole(string sql)=>JsonSerializer.SerializeToElement(await calculations.Run(sql,motor,t,two,default,"bar")).GetProperty("chart").GetProperty("Whole").GetBoolean();
+            Check(await Whole($"SELECT {hourly}, {mean} FROM readings GROUP BY 1") && !await Whole($"SELECT {hourly}, {mean} FROM readings GROUP BY 1 ORDER BY 2 DESC LIMIT 2") && !await Whole($"SELECT slot, {mean} FROM readings GROUP BY 1 HAVING avg(temperature)>40"),"A query that leaves rows out says so");
+            Check(await Whole($"SELECT {hourly}, {mean} FROM readings GROUP BY 1 LIMIT 400") && !await Whole($"SELECT hour_of_day, average_temperature FROM (SELECT {hourly}, {mean}, row_number() OVER (ORDER BY avg(temperature) DESC) AS rn FROM readings GROUP BY 1) s WHERE rn<=2"),"A ranking leaves rows out, a limit that is not reached does not");
+            Check((await Read("SELECT slot, temperature FROM readings")).GetProperty("chart").ValueKind==JsonValueKind.Null,"No chart unless asked for");
             // An average of 0 is a reading, not "nothing found".
             var idle=await Read("SELECT avg(load) AS average_load FROM readings WHERE temperature<45",metrics:both);
             Check(idle.GetProperty("rows")[0][0].GetDouble()==0 && idle.GetProperty("note").ValueKind==JsonValueKind.Null,"A real zero: "+idle);
+
+            // The dates choose the source. One that has no readings then is refused, not reported as "no readings".
+            async Task<string> Source(double from,double to,string? origin=null) { try { return (await telemetry.Choose(At(from),At(to),origin,day.AddDays(9),default)).Origin; } catch(ArgumentException e) { return e.Message; } }
+            foreach(var (chosen,expected) in new[] {(await Source(0,1440),"history"),(await Source(1440,2880),"history"),(await Source(-120,0),"mqtt"),(await Source(8000,8010),"mqtt"),(await Source(0,1,"mqtt"),"mqtt"),(await Source(0,1440,"history"),"history"),(await Source(0,1,"seed"),"seed"),
+                (await Source(1440,2880,"mqtt"),"There are no live readings in this period. They cover 31 December 2019 to 1 January 2020. Leave out origin, then the generated readings are used."),
+                (await Source(-120,0,"history"),"There are no generated readings in this period. They cover 1 January 2020 to 2 January 2020. Leave out origin, then the live readings are used."),(await Source(0,1,"all"),"Origin must be mqtt, history or seed.")})
+                Check(chosen==expected,$"Source {chosen} instead of {expected}");
+
+            // A date is the user's own midnight, also when it is written as UTC. Other times stay as they are, also when they happen to be midnight UTC.
+            foreach(var text in new[] {"2020-01-01T00:00:00Z","2020-01-01","2020-01-01T00:00:00","2020-01-01T00:00:00+00:00"}) foreach(var until in new[] {null,"2020-01-02","2020-01-02T00:00:00Z"})
+                Check(TelemetryQueries.Dates(text,until) is var (a,b) && TelemetryQueries.ParseTime(a!)==day && (b is null || TelemetryQueries.ParseTime(b)==day.AddDays(1)),$"Midnight for the user: {text} {until}");
+            foreach(var (a,b) in new[] {("2020-01-01T10:00:00+05:00","2020-01-02T05:00:00+05:00"),("2020-01-01T05:00:00Z","2020-01-02T00:00:00Z"),("2020-01-01T00:00:00+05:00","2020-01-01T05:00:00+05:00"),("2020-01-01T02:00:00+05:00","2020-01-02T00:00:00Z")})
+                Check(TelemetryQueries.Dates(a,b)==(a,b),$"Unchanged: {a} {b}");
+            // 2026 has no 29 February.
+            Check(TelemetryQueries.Dates("2026-02-24T00:00:00Z","2026-02-29T00:00:00Z")==TelemetryQueries.Dates("2026-02-24T00:00:00Z","2026-03-01T00:00:00Z") && TelemetryQueries.Dates("2028-02-29","2028-04-31")==TelemetryQueries.Dates("2028-02-29","2028-05-01"),"A day that does not exist");
+            Check(TelemetryQueries.Dates("2020-01-01T00:00:00Z","2020-01-01T23:59:59Z") is var (_,end) && TelemetryQueries.ParseTime(end!)==day.AddDays(1).AddSeconds(-1),"The last second of the user's own day");
+            Check(await Source(-9000,-8000)=="mqtt" && (await telemetry.Choose("2017-01-01T00:00:00Z","2017-12-01T00:00:00Z",null,day.AddDays(9),default)).Origin=="history","A long period without readings is not refused for its length");
 
             // All wrong results are reported together.
             var wrong=new List<string>();
@@ -162,6 +217,12 @@ static class CalculationSqlChecks
                 ("SELECT avg(temperature) AS a FROM readings GROUP BY extract(month FROM time) HAVING extract(month FROM time)=1","Set the period"),("SELECT avg(v) AS a FROM (SELECT CASE WHEN extract(month FROM time)=1 THEN 'January' ELSE 'other' END AS part,temperature AS v FROM readings) s WHERE part='January'","Set the period"),
                 ("SELECT avg(temperature) AS a FROM readings WHERE slot BETWEEN '2020-01-01' AND '2020-01-02'","Set the period"),("SELECT 72.5::numeric AS average_temperature FROM readings LIMIT 1","calculated from the readings"),("SELECT CAST(72.5 AS numeric) AS average_temperature FROM readings LIMIT 1","calculated from the readings"),
                 ("SELECT r.row_to_json::varchar AS row_to_json FROM readings r","no column row_to_json"),("SELECT max(temperature) AS highest, max(time) AS moment FROM readings","ORDER BY and LIMIT 1"),("SELECT time AT TIME ZONE 'UTC' AS t FROM readings LIMIT 1","already in the user's timezone"),
+                ("SELECT avg(running) AS share_running FROM readings","column \"running\""),("SELECT sum(hours) FILTER (WHERE temperature>45)/sum(hours) AS percent_of_time FROM readings","percent_of_time is a fraction. Multiply it by 100"),
+                // One limit in WHERE for figures of which only some say so.
+                ("SELECT device, sum(temperature*hours*60) AS litres, sum(hours) AS hours_above_55 FROM readings WHERE temperature>55 GROUP BY device","If only hours_above_55 needs it, leave it out of WHERE and use FILTER (WHERE temperature>55)"),
+                ("SELECT sum(temperature*hours*60) AS litres, sum(hours) AS hours FROM readings WHERE temperature>55","If only hours needs it"),
+                ("SELECT avg(temperature) AS average_temperature, count(*) AS readings_below_20_5 FROM readings WHERE 20.5>=temperature","such as average_temperature_while_below_20_5"),
+                ("SELECT date_trunc('day',time) AS day, max(temperature) AS highest_temperature, sum(hours) AS hours_over_limit FROM readings WHERE temperature>=45 GROUP BY 1","also highest_temperature"),
                 ("SELECT 72.5 AS average_temperature FROM readings LIMIT 1","calculated from the readings"),("SELECT 25 AS average_temperature, min(device) AS d FROM readings","calculated from the readings"),("SELECT 72+0*avg(temperature) AS a FROM readings","calculated from the readings"),
                 ("SELECT avg(temperature) FROM readings","clear name"),("SELECT avg(temperature)*2 FROM readings","clear name"),
                 ("SELECT avg(value) AS a FROM readings","Columns of readings: time, slot, device, hours, temperature"),("SELECT round(avg(temperature),1) AS a FROM readings","Leave out round"),("SELECT avg(temperature)/0 AS a FROM readings","division by zero"),
@@ -177,7 +238,7 @@ static class CalculationSqlChecks
             await Refused("SELECT count(*) AS n FROM readings a,readings b,readings c,readings d,readings e,readings f,readings g,readings h,readings i","longer than 10 seconds");
             Check(wrong.Count==0,string.Join('\n',wrong));
             Check(watch.Elapsed<TimeSpan.FromSeconds(16),"A heavy query was stopped too late");
-            Check((await Execute($"SELECT (SELECT count(*) FROM {schema}.readings)+(SELECT count(*) FROM {schema}.simulated_history)")) is 58L,"Nothing was changed");
+            Check((await Execute($"SELECT (SELECT count(*) FROM {schema}.readings)+(SELECT count(*) FROM {schema}.simulated_history)")) is 59L,"Nothing was changed");
             // The database refuses on its own as well.
             await using var reader=new NpgsqlConnection(database);
             await reader.OpenAsync();

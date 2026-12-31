@@ -69,6 +69,49 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
         return new(start,end,origin);
     }
 
+    // "April" written as midnight UTC would leave out the first hours of April and add some of May. A date means midnight for the user.
+    // This needs the text that the model wrote. With another time beside it, midnight UTC is a real time, such as 5 AM in Pakistan.
+    public static (string? From,string? To) Dates(string? from,string? to)
+    {
+        // Models end February on the 29th or 30th in every year. Such a day means the first days of March, as the end is exclusive.
+        static string? Real(string? text)=>text is not null && Regex.Match(text,@"^(\d{4})-(0[1-9]|1[0-2])-(29|30|31)") is {Success:true} m && int.Parse(m.Groups[1].Value) is >0 and var year && int.Parse(m.Groups[2].Value) is var month &&
+            int.Parse(m.Groups[3].Value) is var day && day>DateTime.DaysInMonth(year,month) ? new DateTime(year,month,1).AddDays(day-1).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)+text[10..] : text;
+        (from,to)=(Real(from),Real(to));
+        static bool Is(string? text,string zone)=>text is null || Regex.IsMatch(text,@"^\d{4}-\d\d-\d\d(?:T(?:00:00(?::00(?:\.0+)?)?|23:59(?::59(?:\.\d+)?)?)"+zone+")?$");
+        bool both=Is(from,"(?:Z|\\+00:00)?") && Is(to,"(?:Z|\\+00:00)?");
+        string? Local(string? text)=>text is not null && (both || Is(text,"")) && DateTime.TryParse(Regex.Replace(text,@"(?:Z|\+00:00)$",""),CultureInfo.InvariantCulture,DateTimeStyles.None,out var day) ?
+            new DateTimeOffset(DateTime.SpecifyKind(day,DateTimeKind.Local)).ToString("O") : text;
+        return (Local(from),Local(to));
+    }
+
+    // A model that guesses the source finds nothing in the other one and reports that there are no readings. So the dates decide,
+    // unless a source was asked for that has readings then.
+    public async Task<Window> Choose(string from,string to,string? origin,DateTime clock,CancellationToken ct)
+    {
+        var asked=ParseWindow(from,to,origin ?? HistoryOrigin,clock);
+        if(origin=="seed") return asked;
+        await using var db=new NpgsqlConnection(database);
+        await db.OpenAsync(ct);
+        async Task<(double Hours,string Covers)> There(string table,string where)
+        {
+            await using var cmd=new NpgsqlCommand($"SELECT min(time),max(time) FROM {table} WHERE node=$1{where}",db) {CommandTimeout=5};
+            cmd.Parameters.AddWithValue(Node);
+            try
+            {
+                await using var row=await cmd.ExecuteReaderAsync(ct);
+                if(!await row.ReadAsync(ct) || row.IsDBNull(0)) return (0,"");
+                var (first,last)=(row.GetDateTime(0),row.GetDateTime(1));
+                return (((asked.ToUtc<last ? asked.ToUtc : last)-(asked.FromUtc>first ? asked.FromUtc : first)).TotalHours,FormattableString.Invariant($"{first.ToLocalTime():d MMMM yyyy} to {last.ToLocalTime():d MMMM yyyy}"));
+            }
+            catch(PostgresException e) when(e.SqlState==PostgresErrorCodes.UndefinedTable) { return (0,""); }
+        }
+        var generated=await There("simulated_history","");
+        var live=await There("readings"," AND origin='mqtt'");
+        if(origin is null) return ParseWindow(from,to,generated.Hours>0 && generated.Hours>live.Hours || live.Hours<=0 && asked.ToUtc-asked.FromUtc>TimeSpan.FromDays(31) ? HistoryOrigin : "mqtt",clock);
+        var (own,other,name)=origin==HistoryOrigin ? (generated,live,"generated") : (live,generated,"live");
+        return own.Hours<=0 && other.Hours>0 ? throw new ArgumentException($"There are no {name} readings in this period.{(own.Covers=="" ? "" : $" They cover {own.Covers}.")} Leave out origin, then the {(name=="live" ? "generated" : "live")} readings are used.") : asked;
+    }
+
     // Names ignore case, spaces, punctuation and leading zeros, so "pump 1" is Pump-01 and "outdoor_temperature" is OutdoorTemperature.
     // Models also copy the unit from the device list, as in "Temperature °C".
     public static string Key(string name) =>

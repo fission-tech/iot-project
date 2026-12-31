@@ -13,7 +13,7 @@ namespace IoT.Data;
 // time and size limits, and a database login that can only read.
 public sealed class CalculationQueries(TelemetryQueries data,string database)
 {
-    const int MaxRows=60,MaxCharacters=3500,MaxLength=1500,Seconds=10;
+    const int MaxRows=60,MaxCharacters=3500,ChartRows=1200,ChartCharacters=70000,MaxLength=1500,Seconds=10;
     const RegexOptions Loose=RegexOptions.IgnoreCase|RegexOptions.CultureInvariant;
     static HashSet<string> Words(string text)=>new(text.Split(' '),StringComparer.OrdinalIgnoreCase);
     static readonly HashSet<string> Functions=Words("avg sum min max count round abs ceil ceiling floor trunc mod power sqrt ln exp sign greatest least coalesce nullif "+
@@ -316,13 +316,87 @@ public sealed class CalculationQueries(TelemetryQueries data,string database)
         return found.Distinct().Take(8).ToArray();
     }
 
+    // Columns that say what a row is about.
+    static readonly Regex Labels=new("^(?:(?:hottest|coldest|warmest|coolest|busiest|peak)_)?(?:(?:hour|day)(?:_of_(?:the_)?(?:day|week|month|year))?|month(?:_of_(?:the_)?year)?|weekday|dow|isodow|week|year|quarter)(?:_(?:number|num|no))?$",Loose);
+    // "litres, hours_above_55 … WHERE temperature>55" limits the litres too. Only the name of the hours says so, and the total would be too small.
+    static string? Mixed(Token[] tokens,Condition[] conditions,string[] figures)
+    {
+        static bool Lasts(string name)=>Regex.IsMatch(name,"(?:^|_)(?:hours|hrs|minutes|days|count|times|readings|percent|percentage|pct|share)(?:_|$)",Loose);
+        foreach(var c in conditions.Where(c=>c.For is null && !c.Average && c.Column is not null))
+        {
+            var value=Math.Abs(c.Value).ToString(CultureInfo.InvariantCulture);
+            if(!tokens.Any(t=>t.Kind=="number" && t.Clause=="where" && !t.Filter && double.Parse(t.Text,CultureInfo.InvariantCulture)==Math.Abs(c.Value))) continue;
+            bool Says(string name)=>Regex.IsMatch(name,"(?:^|_)(?:while|when|during|"+(c.Unit=="boolean" ? "running|runs?|ran|stop(?:s|ped)?|idle|standstill|on|off" :
+                value.Replace('.','_')+"[a-z]*|above|over|exceed(?:s|ed|ing)?|below|under|between|within|outside|at_least|at_most|high|low|hot|cold|warm|cool|freezing")+")(?:_|$)",Loose);
+            var (with,without)=(figures.Where(Says).ToArray(),figures.Where(f=>!Says(f)).ToArray());
+            // "litres, hours" names the limit nowhere, although it changes both.
+            if(with.Length==0 && c.Unit!="boolean" && figures.Any(Lasts) && !figures.All(Lasts)) (with,without)=(figures.Where(Lasts).ToArray(),figures.Where(f=>!Lasts(f)).ToArray());
+            if(with.Length>0 && without.Length>0) return $"WHERE {c.Column}{c.Operator}{c.Value.ToString(CultureInfo.InvariantCulture)} limits every column, also {string.Join(", ",without)}. If only {string.Join(", ",with)} needs it, leave it out of WHERE and use FILTER (WHERE {c.Column}{c.Operator}{c.Value.ToString(CultureInfo.InvariantCulture)}) in that column. "+
+                $"If the user wants all of them limited, say so in each name, such as {without[0]}_while_{(c.Unit=="boolean" ? c.Value==0 ? "stopped" : "running" : (c.Operator[0]=='<' ? "below_" : "above_")+value.Replace('.','_'))}.";
+        }
+        return null;
+    }
+
+    // The columns of a chart: X for the axis, or null for one bar per column. Split names the line or bar colour a row belongs to. A scatter chart has two Values, across and up.
+    // Whole is false if the query leaves rows out, such as the three hottest months. The other months have readings all the same.
+    public record Chart(string Type,int? X,int? Split,int[] Values,bool Whole=true);
+    static readonly Regex Dated=new(@"^\d{4}-\d\d-\d\d");
+    // Checked here, so that the model gets a hint and can correct its query.
+    static Chart Draw(string type,string[] names,List<object?[]> rows,string?[] units)
+    {
+        bool Text(int i)=>rows.Any(r=>r[i] is string);
+        bool Time(int i)=>rows.Any(r=>r[i] is string s && Dated.IsMatch(s));
+        int Distinct(int i)=>rows.Select(r=>r[i]).Distinct().Count();
+        static string Measured(string? unit)=>unit switch {""=>"a count","boolean"=>"on/off",_=>unit!};
+        var labels=Enumerable.Range(0,names.Length).Where(i=>Text(i) || Labels.IsMatch(names[i])).ToArray();
+        var values=Enumerable.Range(0,names.Length).Except(labels).Where(i=>rows.Any(r=>r[i] is double)).ToArray();
+        if(values.Length==0) throw new ArgumentException("A chart needs a column with figures.");
+        if(values.Any(i=>units[i] is null)) throw new ArgumentException($"Name {names[values.First(i=>units[i] is null)]} after what it measures, such as average_temperature or hours_above_45, so that the chart can show the unit.");
+        if(type=="scatter")
+        {
+            if(values.Length!=2) throw new ArgumentException("A scatter chart needs two figures in each row, such as average_outdoor_temperature and average_temperature.");
+            int? group=labels.Where(i=>Text(i) && !Time(i)).Select(i=>(int?)i).FirstOrDefault();
+            if(group is { } g && Distinct(g)>3) throw new ArgumentException($"A scatter chart can show at most 3 different values of {names[g]}.");
+            return rows.Count(r=>values.All(i=>r[i] is double))<3 ? throw new ArgumentException("A scatter chart needs at least 3 rows, such as one per day.") : new(type,null,group,values);
+        }
+        if(values.Select(i=>units[i]).Distinct().Count()>1) throw new ArgumentException($"One chart shows one unit, but {names[values[0]]} is in {Measured(units[values[0]])} and {names[values.First(i=>units[i]!=units[values[0]])]} in {Measured(units[values.First(i=>units[i]!=units[values[0]])])}. Make one chart for each, or use scatter to compare two.");
+        int? x=null,split=null;
+        if(labels.Length==0 && (rows.Count>1 || type=="line")) throw new ArgumentException("Start with the column for the axis, such as day, month or device.");
+        if(labels.Length>2) throw new ArgumentException("Use at most two columns that name a row, such as month and device. For a month of a year use date_trunc('month',time).");
+        if(labels.Length==1) x=labels[0];
+        if(labels.Length==2)
+        {
+            if(values.Length>1) throw new ArgumentException("With one line or bar per device, return only one column with figures.");
+            split=labels.Where(i=>!Time(i)).OrderBy(i=>names[i]=="device" ? 0 : 1).ThenBy(Distinct).Select(i=>(int?)i).FirstOrDefault() ?? throw new ArgumentException("Use only one column with a time.");
+            x=labels.First(i=>i!=split);
+        }
+        int series=split is { } s ? Distinct(s) : values.Length,places=x is { } a ? Distinct(a) : values.Length;
+        if(x is null) series=1;
+        if(series>6) throw new ArgumentException("A chart can show at most 6 lines or bar colours.");
+        if(x is { } axis)
+        {
+            if(rows.GroupBy(r=>(r[axis],split is { } by ? r[by] : null)).Any(g=>g.Count()>1)) throw new ArgumentException($"There are several rows for the same {names[axis]}. Group by {names[axis]}{(rows.Select(r=>r[axis]).Distinct().Count()<rows.Count && split is null ? " and add the device or other column that tells them apart" : "")}.");
+            if(type=="line" && Text(axis) && !Time(axis) && !rows.All(r=>r[axis] is string text && Calendar.Contains(text.Split(' ')[0]))) throw new ArgumentException("A line chart needs a time on the axis. Use bar to compare names.");
+        }
+        if(places*series<2) throw new ArgumentException("One figure needs no chart. Leave out chart.");
+        if(type=="line" && places<3) throw new ArgumentException("A line needs at least 3 points. Use bar.");
+        if(type=="bar" && places*series>80) throw new ArgumentException("That is too many bars. Use line, or group by month.");
+        return new(type,x,split,values);
+    }
+
     static string Quote(string text)=>"'"+text.Replace("'","''")+"'";
     // "OutdoorTemperature" becomes outdoor_temperature.
     static string Column(string metric)=>Regex.Replace(Regex.Replace(metric,@"(?<=[a-z0-9])(?=[A-Z])","_"),@"[^A-Za-z0-9]+","_").Trim('_').ToLowerInvariant();
 
-    public async Task<object> Run(string sql,string[] deviceNames,string[] metricNames,Window window,CancellationToken ct)
+    public async Task<object> Run(string sql,string[] deviceNames,string[] metricNames,Window window,CancellationToken ct,string? chart=null)
     {
-        sql=sql.Trim().TrimEnd(';').Trim();
+        chart=string.IsNullOrWhiteSpace(chart) ? null : chart.Trim().ToLowerInvariant();
+        if(chart is not (null or "line" or "bar" or "scatter")) throw new ArgumentException("chart must be line, bar or scatter.");
+        // The page draws a chart, so it may have more rows than a model can read.
+        var (maxRows,maxCharacters)=chart is null ? (MaxRows,MaxCharacters) : (ChartRows,ChartCharacters);
+        // As for the period, midnight UTC in the query means the user's own midnight.
+        sql=Regex.Replace(sql.Trim().TrimEnd(';').Trim(),@"'(\d{4}-\d\d-\d\d)[T ]00:00(?::00(?:\.0+)?)?(?:Z|\+00(?::?00)?)'","'$1'");
+        sql=Regex.Replace(sql,@"'(\d{4}-\d\d-\d\d[T ]23:59(?::59(?:\.\d+)?)?)(?:Z|\+00(?::?00)?)'","'$1'");
         var tokens=Read(sql);
         if(deviceNames.Length is <1 or >8 || metricNames.Length is <1 or >6) throw new ArgumentException("Select 1 to 8 devices and 1 to 6 metrics.");
         var inventory=await data.Inventory(ct);
@@ -403,7 +477,7 @@ public sealed class CalculationQueries(TelemetryQueries data,string database)
 
             string[] names;
             var rows=new List<object?[]>();
-            await using(var cmd=Command($"\nSELECT * FROM (\n{sql}\n) result LIMIT {MaxRows+1}"))
+            await using(var cmd=Command($"\nSELECT * FROM (\n{sql}\n) result LIMIT {maxRows+1}"))
             await using(var reader=await cmd.ExecuteReaderAsync(ct))
             {
                 names=Enumerable.Range(0,reader.FieldCount).Select(reader.GetName).ToArray();
@@ -412,22 +486,31 @@ public sealed class CalculationQueries(TelemetryQueries data,string database)
                 if(names.Distinct().Count()<names.Length) throw new ArgumentException("Give every result column its own name.");
                 while(await reader.ReadAsync(ct)) rows.Add(Enumerable.Range(0,names.Length).Select(i=>Cell(reader,i)).ToArray());
             }
-            if(rows.Count>MaxRows) throw new ArgumentException($"The result has more than {MaxRows} rows. Aggregate more, or sort and add LIMIT.");
-            if(rows.Sum(r=>r.Sum(c=>(c?.ToString()?.Length ?? 4)+3))>MaxCharacters) throw new ArgumentException("The result is too long. Return fewer rows or columns.");
+            if(rows.Count>maxRows) throw new ArgumentException($"The result has more than {maxRows} rows. Aggregate more, or sort and add LIMIT.");
+            if(rows.Sum(r=>r.Sum(c=>(c?.ToString()?.Length ?? 4)+3))>maxCharacters) throw new ArgumentException("The result is too long. Return fewer rows or columns.");
             // A date in the query may lie where there are no readings.
             bool dated=tokens.Any(t=>t.Kind=="text" && Regex.IsMatch(t.Literal,@"^\d{4}-"));
             var conditions=Conditions(tokens,reading,units);
+            if(Mixed(tokens,conditions,names.Where((n,i)=>!Labels.IsMatch(n) && rows.Any(r=>r[i] is double)).ToArray()) is { } unclear) throw new ArgumentException(unclear);
             var (partly,months)=(reading.Partly(),reading.Months(window));
             var kinds=names.Select(n=>Unit(n,units)).ToArray();
+            // "avg(running) AS share_running" is 1 for always, which would be shown as 1%. A load is a percentage already.
+            if(!tokens.Any(t=>t.Kind=="number" && double.Parse(t.Text,CultureInfo.InvariantCulture)==100) &&
+                names.Where((n,i)=>kinds[i]=="%" && rows.Any(r=>r[i] is double) && Regex.IsMatch(n,"(?:^|_)(?:percent|percentage|pct|share)(?:_|$)",Loose) && (Measure(n,units) is not { } own || units[own]!="%")).FirstOrDefault() is { } fraction)
+                throw new ArgumentException($"{fraction} is a fraction. Multiply it by 100 to get a percentage.");
             // No hours above a limit means that it never happened. An average flow of 0 is a real reading.
             bool none=rows.All(r=>r.Select((c,i)=>c is null || conditions.Length>0 && c is 0.0 && kinds[i] is "" or "hours" or "minutes" or "days" && c is 0.0).All(x=>x));
+            // A LIMIT at the end that was not reached left nothing out.
+            bool cut=tokens.Where((t,i)=>t.Name is "offset" or "having" or "row_number" or "rank" or "dense_rank" or "ntile" || t.Name is "limit" or "fetch" &&
+                !(t.Name=="limit" && tokens[i..].All(o=>o.Text!=")") && tokens.ElementAtOrDefault(i+1) is { Kind:"number" } most && double.Parse(most.Text,CultureInfo.InvariantCulture)>rows.Count)).Any();
+            var drawn=chart is null || none ? null : Draw(chart,names,rows,kinds) with { Whole=!cut && !reading.Partly().Contains("*") };
             return new {window,devices=devices.Select(d=>d.Id),metrics=series.Select(g=>g.First().Metric.Name),
                 // Only when the devices measure different things, such as a pump and the weather.
                 measured=metrics.GroupBy(m=>m.Device.Id).Select(g=>string.Join('|',g.Select(m=>m.Metric.Name).Order())).Distinct().Count()<2 ? null : metrics.GroupBy(m=>m.Device.Id).Select(g=>new {device=g.Key,metrics=g.Select(m=>m.Metric.Name)}),columns=names.Select((c,i)=>new {name=c,unit=kinds[i],device=devices.Length>1 && Measure(c,units) is { } of && series.First(g=>g.Key==of).Select(p=>p.Device.Id).Distinct().ToArray() is [var only] ? only : null}),rows,rowCount=rows.Count,
                 conditions=conditions.Length>0 ? conditions : null,
                 // Columns that cover only weekends, some hours or some dates.
                 partly=partly.Length>0 ? partly : null,months=months.Length>0 ? months : null,
-                firstTime=first,lastTime=last,coveragePercent=Math.Round(Math.Min(100,coverage),1),
+                chart=drawn,cut=cut ? true : (bool?)null,firstTime=first,lastTime=last,coveragePercent=Math.Round(Math.Min(100,coverage),1),
                 note=!none ? null : dated ? "Nothing matched. There may be no readings on the dates in the query, so this is unknown, not 0." : "There are readings in this period, but none matches these conditions. A count or duration is 0."};
         }
         catch(PostgresException e) when(e.SqlState==PostgresErrorCodes.QueryCanceled) { throw new ArgumentException($"The query took longer than {Seconds} seconds. Make it simpler or use a shorter period."); }

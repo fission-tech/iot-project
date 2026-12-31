@@ -4,38 +4,39 @@ using Microsoft.Data.Sqlite;
 using ModelContextProtocol.Server;
 
 [McpServerToolType]
-public sealed class AnalysisTools(AnalysisQueries data)
+public sealed class AnalysisTools(AnalysisQueries data,TelemetryQueries source)
 {
     // Models often send "" for an optional argument they mean to leave out.
     static string? Given(string? text)=>string.IsNullOrWhiteSpace(text) ? null : text;
-    static TelemetryQueries.Window Window(string? from,string? to,string origin,TimeSpan recent)
+    Task<TelemetryQueries.Window> Window(string? from,string? to,string? origin,TimeSpan recent,CancellationToken ct)
     {
         var now=TelemetryTools.Now();
-        var end=TelemetryTools.Until(Given(to),now);
-        return TelemetryQueries.ParseWindow(Given(from) ?? (end-recent).ToString("O"),end.ToString("O"),origin,now);
+        (from,to)=TelemetryQueries.Dates(Given(from),Given(to));
+        var end=TelemetryTools.Until(to,now);
+        return source.Choose(from ?? (end-recent).ToString("O"),end.ToString("O"),Given(origin),now,ct);
     }
     // Longer relative windows start at midnight UTC, which gives whole days.
-    static TelemetryQueries.Window Days(string? from,string? to,string origin,int days)
+    async Task<TelemetryQueries.Window> Days(string? from,string? to,string? origin,int days,CancellationToken ct)
     {
         if(days is <1 or >366) throw new ArgumentException("Days must be 1–366.");
-        var window=Window(from,to,origin,TimeSpan.FromDays(days));
+        var window=await Window(from,to,origin,TimeSpan.FromDays(days),ct);
         return Given(from) is null && days>2 && window.FromUtc.TimeOfDay>TimeSpan.Zero ? window with { FromUtc=window.FromUtc.Date.AddDays(1) } : window;
     }
 
     [McpServerTool(Name="compare_periods",ReadOnly=true),Description("Compare one metric between two periods, such as January and now, including a comparison at the same load. Omit the second period for the last hour of live data. Set influenceDevice and influenceMetric to estimate how much of the change another metric, such as weather, explains.")]
-    public Task<string> Compare(string device,string metric,string firstFromUtc,string firstToUtc,CancellationToken ct,string firstOrigin="history",
-        string? secondFromUtc=null,string? secondToUtc=null,string secondOrigin="mqtt",string? influenceDevice=null,string? influenceMetric=null)=>
-        TelemetryTools.Read(()=>data.ComparePeriods(device,metric,Window(firstFromUtc,firstToUtc,firstOrigin,TimeSpan.FromHours(1)),
-            Window(secondFromUtc,secondToUtc,secondOrigin,TimeSpan.FromHours(1)),Given(influenceDevice),Given(influenceMetric),ct));
+    public Task<string> Compare(string device,string metric,string firstFromUtc,string firstToUtc,CancellationToken ct,string? firstOrigin=null,
+        string? secondFromUtc=null,string? secondToUtc=null,string? secondOrigin=null,string? influenceDevice=null,string? influenceMetric=null)=>
+        TelemetryTools.Read(async()=>await data.ComparePeriods(device,metric,await Window(firstFromUtc,firstToUtc,firstOrigin,TimeSpan.FromHours(1),ct),
+            await Window(secondFromUtc,secondToUtc,secondOrigin,TimeSpan.FromHours(1),ct),Given(influenceDevice),Given(influenceMetric),ct));
 
     [McpServerTool(Name="get_trend",ReadOnly=true),Description("Averages per hour, day or week for one metric, with a slope. Bucket is hour, day or week.")]
-    public Task<string> Trend(string device,string metric,CancellationToken ct,string origin="history",int days=30,string? fromUtc=null,string? toUtc=null,string? bucket=null)=>
-        TelemetryTools.Read(()=>data.Trend(device,metric,Days(fromUtc,toUtc,origin,days),Given(bucket),ct));
+    public Task<string> Trend(string device,string metric,CancellationToken ct,string? origin=null,int days=30,string? fromUtc=null,string? toUtc=null,string? bucket=null)=>
+        TelemetryTools.Read(async()=>await data.Trend(device,metric,await Days(fromUtc,toUtc,origin,days,ct),Given(bucket),ct));
 
     [McpServerTool(Name="correlate_metrics",ReadOnly=true),Description("How one metric moves with another, on the same or another device: correlation and slope, also with load held constant.")]
     public Task<string> Correlate(string device,string metric,string influenceDevice,string influenceMetric,CancellationToken ct,
-        string origin="history",int days=30,string? fromUtc=null,string? toUtc=null)=>
-        TelemetryTools.Read(()=>data.Correlate(device,metric,influenceDevice,influenceMetric,Days(fromUtc,toUtc,origin,days),ct));
+        string? origin=null,int days=30,string? fromUtc=null,string? toUtc=null)=>
+        TelemetryTools.Read(async()=>await data.Correlate(device,metric,influenceDevice,influenceMetric,await Days(fromUtc,toUtc,origin,days,ct),ct));
 
     [McpServerTool(Name="search_incidents",ReadOnly=true),Description("Past and current incident reports with human review notes, newest first. Limit 1–8.")]
     public Task<string> Incidents(string? device=null,string? fromUtc=null,string? toUtc=null,int limit=4)=>TelemetryTools.Read(()=>
