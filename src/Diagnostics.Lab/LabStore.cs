@@ -134,7 +134,7 @@ sealed partial class LabStore(string path)
         while(rows.Read())
         {
             var tools=System.Text.Json.JsonSerializer.Deserialize<AgentReply>(rows.GetString(1))!.Tools;
-            result.Add(new {turnIndex=rows.GetInt32(0),tools,how=ToolAnswer.How(tools)});
+            result.Add(new {turnIndex=rows.GetInt32(0),tools,how=ToolAnswer.How(tools),charts=ToolAnswer.Charts(tools)});
         }
         return result.ToArray();
     }

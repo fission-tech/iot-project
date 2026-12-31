@@ -29,9 +29,10 @@ function element(type, text, cls) {
   if (cls) node.className = cls;
   return node;
 }
-function renderTurn(turn,tools,how) {
+function renderTurn(turn,tools,how,charts=[]) {
   const box = element('article','','assistant'===turn.role?'reply':'question');
   box.append(element('span',turn.role==='user'?'You':'Assistant','role'),element('p',turn.content,'body'));
+  for(const chart of charts) box.append(drawChart(chart));
   if(tools?.length) {
     const details=element('details','');
     const technical=element('details','');
@@ -68,7 +69,7 @@ async function openThread(id) {
   el('run').value=chat.run;
   el('minute').value=chat.minute;
   el('messages').replaceChildren();
-  messages.forEach((turn,i)=>{ const found=evidence.find(e=>e.turnIndex===i); renderTurn(turn,found?.tools,found?.how); });
+  messages.forEach((turn,i)=>{ const found=evidence.find(e=>e.turnIndex===i); renderTurn(turn,found?.tools,found?.how,found?.charts); });
   el('suggest').hidden=messages.length>0;
   await report();
   await list();
@@ -132,7 +133,7 @@ task(async()=>{
     document.querySelectorAll('.controls,details:not(#local)').forEach(x=>x.style.display='none');
     el('live').parentElement.hidden=true;
     el('text').placeholder='Ask about devices, readings, trends, past incidents or possible causes';
-    el('suggest').replaceChildren(...['Which devices are reporting?', 'What is Pump-01’s temperature?', 'How does Motor-01 temperature in January compare with now? Is the weather affecting it?', 'Has Pump-01 had flow problems before?'].map(q=>element('button',q)));
+    el('suggest').replaceChildren(...['Which devices are reporting?', 'What is Pump-01’s temperature?', 'How does Motor-01 temperature in January compare with now? Is the weather affecting it?', 'Show me a chart of Pump-01’s average temperature per month in 2026.', 'Has Pump-01 had flow problems before?'].map(q=>element('button',q)));
     el('local').hidden=false;
     el('tabs').hidden=false;
     showView();

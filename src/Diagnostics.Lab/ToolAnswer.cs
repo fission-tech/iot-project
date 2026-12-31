@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 namespace Diagnostics.Lab;
 
 // Puts verified tool results into everyday words. It follows the tool schemas, not the wording of questions.
-static class ToolAnswer
+static partial class ToolAnswer
 {
     public static readonly JsonSerializerOptions Json=new() {Encoder=JavaScriptEncoder.UnsafeRelaxedJsonEscaping};
 
@@ -31,6 +31,9 @@ static class ToolAnswer
     public static JsonNode[] Items(JsonNode data,string name)=>(data[name] as JsonArray ?? []).OfType<JsonNode>().ToArray();
 
     public static DateTime? Time(JsonNode? node)=>node is not null && DateTimeOffset.TryParse(node.ToString(),CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal,out var t) ? t.UtcDateTime : null;
+    // A time that a query wrote as text has no offset and is the user's own time.
+    public static DateTime? Local(JsonNode? node)=>node is null ? null : Regex.IsMatch($"{node}",@"(?:Z|[+-]\d\d:?\d\d)$") && $"{node}".Length>10 ? Time(node)?.ToLocalTime() :
+        DateTime.TryParse($"{node}",CultureInfo.InvariantCulture,DateTimeStyles.None,out var t) ? t : null;
     static string Day(DateTime t)=>t.ToString("d MMMM yyyy",CultureInfo.InvariantCulture);
     static string Clock(DateTime utc)=>utc.ToLocalTime().ToString("h:mm tt",CultureInfo.InvariantCulture);
     static string Moment(JsonNode? node)=>Time(node) is { } t ? $"{Clock(t)} on {Day(t.ToLocalTime())}" : "an unknown time";
@@ -86,10 +89,12 @@ static class ToolAnswer
         // The same period can hold both, such as a generated month and the current reading.
         bool both=made.Any(p=>alive.Any(a=>a.From<Time(p.Window["toUtc"]) && a.To>Time(p.Window["fromUtc"])));
         var incidents=used.Where(e=>e.Name=="search_incidents").SelectMany(e=>Items(e.Data,"incidents")).DistinctBy(i=>$"{i["id"]} {i["startedUtc"]}").ToArray();
+        // Reports of the same made-up year, found by a review.
+        bool reports=used.Any(e=>e.Name=="review_period" && Items(e.Data,"incidents").Any(i=>$"{i["source"]}".Contains("fictional")));
         var fictional=incidents.Where(i=>$"{i["source"]}".Contains("fictional")).ToArray();
         var lines=new List<string>();
         if(generated.Length>0) lines.Add(both ? $"Some of the readings {List(generated)} are made-up practice data. The newest ones are live." :
-            $"The readings {(live ? List(generated)+" " : "used here ")}are made-up practice data, not live readings.");
+            $"The readings {(reports ? "and incident reports " : "")}{(live ? List(generated)+" " : "used here ")}are made-up practice data, not live readings.");
         if(fictional.Length>0) lines.Add(fictional.Length==incidents.Length ? (fictional.Length==1 ? "This incident is a made-up example." : "These incidents are made-up examples.") :
             $"The {(fictional.Length==1 ? "incident" : "incidents")} of {List(fictional.Select(i=>Time(i["startedUtc"]) is { } t ? Day(t.ToLocalTime()) : "an unknown date"))} {(fictional.Length==1 ? "is a made-up example" : "are made-up examples")}.");
         return string.Join(' ',lines);
@@ -118,7 +123,7 @@ static class ToolAnswer
     static ToolEvidence[] Useful(ToolEvidence[] evidence,DateTime now)
     {
         var found=Unique(evidence).Select(e=>(Item:e,Data:JsonNode.Parse(e.Result)!)).Select(e=>(e.Item,Empty:Empty(e.Item.Name,e.Data),
-            Key:string.Join('|',[e.Item.Name,$"{e.Data["device"]}",$"{e.Data["metric"]}",Period(e.Data["window"],now),$"{e.Data["influenceDevice"]} {e.Data["influenceMetric"]}",e.Item.Name=="calculate" ? $"{JsonNode.Parse(e.Item.Arguments.GetRawText())?["sql"]} {Covered(e.Data)}" : "",..e.Item.Name=="compare_periods" ? new[] {Period(e.Data["first"],now),Period(e.Data["second"],now)} : [],..Items(e.Data,"results").Select(r=>$"{r["device"]}")]))).ToArray();
+            Key:string.Join('|',[e.Item.Name,$"{e.Data["device"]}",$"{e.Data["metric"]}",Period(e.Data["window"],now),$"{e.Data["influenceDevice"]} {e.Data["influenceMetric"]}",e.Item.Name=="calculate" ? $"{JsonNode.Parse(e.Item.Arguments.GetRawText())?["sql"]} {Covered(e.Data)}" : "",..e.Item.Name=="compare_periods" ? new[] {Period(e.Data["first"],now),Period(e.Data["second"],now)} : [],..Items(e.Data,"results").Select(r=>$"{r["device"]}"),..Items(e.Data,"reviewed").Select(r=>$"{r}")]))).ToArray();
         return found.Where(e=>!e.Empty || !found.Any(o=>!o.Empty && o.Key==e.Key)).Select(e=>e.Item).ToArray();
     }
     public static string[] Leads(ToolEvidence[] evidence,DateTime now)=>Useful(evidence,now).Select(e=>Lead(e,now)).OfType<string>().Distinct().ToArray();
@@ -265,15 +270,19 @@ static class ToolAnswer
                     $"{Capital(subject)} {(slope>0 ? "rose" : "fell")} {When()}. The average per {data["bucket"]} went from {start} to {stop}.";
             case "correlate_metrics":
                 var other=Subject(data["influenceDevice"],data["influenceMetric"]);
+                if($"{data["shared"]}" is {Length:>0} && Value(data["correlation"]) is { } joint)
+                    return $"{Capital(subject)} and {other} often {(joint>0 ? "go up and down together" : "move in opposite directions")}. {data["betweenDevices"]}"+Missing([(data,"")]);
                 // With the load held constant the link is clearer, when that could be calculated.
                 var link=Value(data["withLoadConstant"]?["correlation"]) ?? Value(data["correlation"]);
                 return link is not { } r2 ? $"There is not enough data to tell whether {subject} and {other} move together." :
                     Math.Abs(r2)<0.3 ? $"{Capital(subject)} and {other} do not clearly move together." :
                     $"{Capital(subject)} {(Math.Abs(r2)>=0.7 ? "closely" : "partly")} follows {other}: when one goes up, the other usually goes {(r2>0 ? "up" : "down")} too. This does not prove that one causes the other."+($"{data["note"]}".Contains("coincidence") ? " There are only a few hours of readings, so it can be a coincidence." : "")+Missing([(data,"")]);
+            case "review_period": return Reviewed(data,When());
             case "calculate":
                 if($"{data["note"]}".Contains("unknown")) return $"I found no readings of {Covered(data)} for that, so I do not know.";
                 if(data["note"] is not null) return $"That did not happen {When()}, going by {Covered(data)}.{Used(data)}"+Missing([(data,"")]);
                 var rows=Rows(data);
+                if(data["chart"] is JsonObject) return $"The chart below shows {Covered(data)} {When()}.{Extremes(data)}{Used(data)}"+Missing([(data,"")]);
                 return $"This is what {Covered(data)} {(Several(data) ? "show" : "shows")} {When()}.{Used(data)}\n"+string.Join('\n',rows.Take(12).Select(r=>"- "+r))+(rows.Length>12 ? $"\nI found {rows.Length} rows and show 12." : "")+(Missing([(data,"")]) is {Length:>0} gaps ? "\n"+gaps.Trim() : "");
             case "search_incidents":
                 var incidents=Items(data,"incidents");
@@ -286,6 +295,31 @@ static class ToolAnswer
                 return passages.Length==0 ? "The documents do not cover this." : $"The best place to look is the {Document(passages[0])}.";
             default: return "";
         }
+    }
+
+    // "from 3:15 PM on 13 August 2026 to 3:15 AM on 14 August 2026"
+    static string Between(JsonNode part)=>Time(part["startedUtc"]) is { } from && Time(part["endedUtc"]) is { } to ?
+        from.ToLocalTime().Date==to.ToLocalTime().Date ? $"between {Clock(from)} and {Clock(to)} on {Day(from.ToLocalTime())}" : $"from {Moment(part["startedUtc"])} to {Moment(part["endedUtc"])}" : "at some time";
+    static string Stood(JsonNode r)=>$"{r["direction"]}"=="did not move" ? $"the {Words(r["metric"])} did not move and stayed at {With(r["averageThen"],r["unit"])}" :
+        $"the {Words(r["metric"])} was {r["direction"]}, {With(r["averageThen"],r["unit"])} instead of {With(r["usualThen"],r["unit"])}";
+    // A review in plain sentences: what stood out, what did not, the values side by side, and what a person wrote about it.
+    static string Reviewed(JsonNode data,string when)
+    {
+        var lines=new List<string>();
+        foreach(var d in Items(data,"devices"))
+        {
+            lines.AddRange(Items(d,"unusual").Select(f=>$"{d["device"]} stood out {Between(f)}: {List(Items(f,"readings").Select(Stood))}."+(Items(f,"readings").Any(r=>$"{r["direction"]}"=="did not move") ? " A value that does not move can mean a stuck sensor." : "")));
+            lines.AddRange(Items(d,"missing").Select(g=>$"There are no readings of {d["device"]} {Between(g)}."));
+            if(Items(d,"notJudged").Length>0) lines.Add($"I cannot judge the {List(Items(d,"notJudged").Select(Words))} of {d["device"]}, because there are too few similar times to compare with."+string.Concat(Items(d,"metrics").Where(m=>Value(m["weekBefore"]) is not null).Select(m=>$" The average {Words(m["metric"])} was {With(m["average"],m["unit"])}, and {With(m["weekBefore"],m["unit"])} in the week before.")));
+        }
+        if(Items(data,"nothingUnusual") is {Length:>0} quiet) lines.Add($"I found nothing unusual for {List(quiet.Select(d=>$"{d}"))} {when}.");
+        if(Items(data,"nothingRecorded").Length>0) lines.Add("For part of that time nothing was recorded at all, so I cannot say what happened then.");
+        var devices=Items(data,"devices").Where(d=>Items(d,"metrics").Length>0).ToArray();
+        if(devices.Length>1)
+            foreach(var group in devices.SelectMany(d=>Items(d,"metrics").Select(m=>(Device:$"{d["device"]}",Row:m))).GroupBy(x=>$"{x.Row["metric"]}").Where(g=>g.Count()==devices.Length))
+                lines.Add($"- Average {Words(group.Key)}: {List(group.Select(x=>$"{With(x.Row["average"],x.Row["unit"])} for {x.Device}"))}{(group.All(x=>Value(x.Row["atSameWorkload"]) is not null) ? $". At the same workload: {List(group.Select(x=>With(x.Row["atSameWorkload"],x.Row["unit"])))}" : "")}");
+        lines.AddRange(Items(data,"incidents").Where(i=>$"{i["reviewNote"]}".Length>0).Select(i=>$"A person wrote about {i["device"]} at that time: {i["reviewNote"]}"));
+        return string.Join('\n',lines);
     }
 
     // What a model-written query covered, such as "the temperature of Pump-01".
@@ -311,7 +345,8 @@ static class ToolAnswer
         return parts+(limits.OfType<string>().Any() ? $" It looks at readings {List(limits.OfType<string>().Distinct())}{(other ? ", and only at some times" : "")}." : other ? " It uses only some of the readings." : "");
     }
     public static (string Name,string? Unit,string? Device)[] Columns(JsonNode data)=>Items(data,"columns").Select(c=>($"{c["name"]}",c["unit"]?.ToString(),c["device"]?.ToString())).ToArray();
-    static bool Named(string column,string words)=>Regex.IsMatch(column,$"(?:^|_)(?:{words})(?:_|$)",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+    static string Figure(double value,string? unit)=>unit is "hours" or "minutes" or "days" or "litres" or "" or null ? Math.Round(value,Math.Abs(value)>=10 ? 1 : 2).ToString("#,0.##",CultureInfo.InvariantCulture) : With(value,JsonValue.Create(unit));
+    public static bool Named(string column,string words)=>Regex.IsMatch(column,$"(?:^|_)(?:{words})(?:_|$)",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
     static readonly string[] Months=["january","february","march","april","may","june","july","august","september","october","november","december"];
     static readonly string[] Days=["sunday","monday","tuesday","wednesday","thursday","friday","saturday"];
     static int Index(string[] names,string text)=>text.Trim().ToLowerInvariant() is {Length:>=3} t ? Array.FindIndex(names,n=>n==t || n[..3]==t) : -1;
@@ -329,7 +364,7 @@ static class ToolAnswer
                 Is("month(?:_of_(?:the_)?year)?") && number is >=1 and <=12 ? ("month",(int)number) :
                 Is("weekday|dow|isodow|day_of_(?:the_)?week") && number is >=0 and <=7 ? ("weekday",(int)number%7) :
                 Is("year") && number is >=1900 and <2100 ? ("year",(int)number) : (null,0);
-        if(Regex.Match(text,@"^(?:\d{4}-(\d\d)|(\p{L}+)(?:\s+\d{4})?)$") is {Success:true} m)
+        if(Regex.Match(text,@"^(?:\d{4}-(0[1-9]|1[0-2])|(\p{L}+)(?:\s+\d{4})?)$") is {Success:true} m && !Named(column,"week"))
             return m.Groups[1].Success ? ("month",int.Parse(m.Groups[1].Value,CultureInfo.InvariantCulture)) : Index(Months,m.Groups[2].Value) is >=0 and var month ? ("month",month+1) :
                 Index(Days,m.Groups[2].Value) is >=0 and var day ? ("weekday",day) : (null,0);
         return (null,0);
@@ -338,7 +373,6 @@ static class ToolAnswer
     static string[] Rows(JsonNode data)
     {
         var columns=Columns(data);
-        static string Figure(double value,string? unit)=>unit is "hours" or "minutes" or "days" or "litres" or "" or null ? Math.Round(value,Math.Abs(value)>=10 ? 1 : 2).ToString("#,0.##",CultureInfo.InvariantCulture) : With(value,JsonValue.Create(unit));
         (bool About,string Text) Cell(JsonNode? cell,(string Name,string? Unit,string? Device) column)
         {
             var label=column.Name.Replace('_',' ').ToLowerInvariant();
@@ -408,6 +442,11 @@ static class ToolAnswer
                 return $"I compared {Plural((int)(Value(data["alignedSamples"]) ?? 0),"pair")} of readings of {Subject(data["device"],data["metric"])} and {Subject(data["influenceDevice"],data["influenceMetric"])} {Period(data["window"])} ({Source(data["source"])})."+
                     (Value(data["correlation"]) is { } c ? $"\n- How closely they move together, from 0 (not at all) to 1 (exactly): {Number(Math.Abs(Math.Round(c,2)))}"+(c<0 ? ", in opposite directions" : "") : "")+
                     (Value(data["withLoadConstant"]?["correlation"]) is { } k ? $"\n- The same at a constant workload: {Number(Math.Abs(Math.Round(k,2)))}"+(k<0 ? ", in opposite directions" : "") : "");
+            case "review_period":
+                return $"I compared every measurement of {List(Items(data,"reviewed").Select(d=>$"{d}"))} {Period(data["window"])} with what is usual at the same workload and weather in the rest of the past year ({Source(data["window"]?["origin"])})."+
+                    string.Concat(Items(data,"devices").SelectMany(d=>Items(d,"metrics").Select(m=>$"\n- {d["device"]}, {Words(m["metric"])}: average {With(m["average"],m["unit"])}"+(Value(m["usual"]) is null ? "" : $", usual {With(m["usual"],m["unit"])}")+(Value(m["atSameWorkload"]) is null ? "" : $", {With(m["atSameWorkload"],m["unit"])} when both worked equally hard"))))+
+                    string.Concat(Items(data,"devices").SelectMany(d=>Items(d,"unusual").Select(f=>$"\n- {d["device"]}, {Between(f)}: {List(Items(f,"readings").Select(Stood))}")))+
+                    (Items(data,"incidents").Length is >0 and var reports ? $"\n- I also read {Plural(reports,"incident report")} from that time." : "");
             case "calculate":
                 return $"I let the database calculate this from {Covered(data)} {Period(data["window"])} ({Source(data["window"]?["origin"])}).{Used(data)}\n"+(data["note"] is not null ? "- No reading matched" : string.Join('\n',Rows(data).Take(12).Select(r=>"- "+r))+(Rows(data).Length>12 ? "\n- …" : ""))+
                     (Gaps(data) ? $"\n{Short(Math.Max(0,100-Value(data["coveragePercent"])!.Value))}% of the readings are missing." : "");
@@ -422,7 +461,7 @@ static class ToolAnswer
 
     // What the model reads: single times in the user's time zone, so that it need not convert them, and the sentence that the host already shows.
     // Periods stay in UTC because they are compared with later questions.
-    public static string ForModel(string result,string? lead)
+    public static string ForModel(string result,string? lead,bool figures=false)
     {
         if(JsonNode.Parse(result) is not JsonObject data) return result;
         void Localize(JsonNode? node)
@@ -430,7 +469,7 @@ static class ToolAnswer
             if(node is JsonArray list) foreach(var item in list) Localize(item);
             if(node is not JsonObject o) return;
             foreach(var (name,value) in o.ToArray())
-                if(name is "time" or "observedUtc" or "lastObservedUtc" or "firstTime" or "lastTime" or "startedUtc" or "recoveredUtc" or "receivedAt" or "start" && value is JsonValue && value.ToString().Contains('T') && Time(value) is { } t)
+                if(name is "time" or "observedUtc" or "lastObservedUtc" or "firstTime" or "lastTime" or "startedUtc" or "endedUtc" or "recoveredUtc" or "receivedAt" or "start" && value is JsonValue && value.ToString().Contains('T') && Time(value) is { } t)
                     o[name]=new DateTimeOffset(t).ToLocalTime().ToString("yyyy-MM-ddTHH:mm:sszzz",CultureInfo.InvariantCulture);
                 else Localize(value);
         }
@@ -439,6 +478,8 @@ static class ToolAnswer
         if(Time(data["window"]?["toUtc"])-Time(data["window"]?["fromUtc"])>TimeSpan.FromDays(2))
             foreach(var row in Items(data,"results").OfType<JsonObject>().Append(data).Where(r=>r["first"] is JsonValue))
                 foreach(var name in new[] {"first","last","change","firstTime","lastTime"}) row.Remove(name);
+        // For two devices the words say more than the figures, which a model would repeat to someone who does not know them.
+        if(data["betweenDevices"] is not null && !figures) foreach(var name in new[] {"correlation","slope","withLoadConstant","shared","note"}) data.Remove(name);
         if(lead is not null) data["alreadyShown"]=lead;
         return data.ToJsonString(Json);
     }
