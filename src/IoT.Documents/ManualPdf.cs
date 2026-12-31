@@ -10,7 +10,7 @@ static class ManualPdf
     {
         var document=new Document();
         document.Info.Title=manual.Title;
-        document.Info.Subject=$"{manual.Id} revision {manual.Revision}. Fictional equipment for simulation.";
+        document.Info.Subject=$"{manual.Id} revision {manual.Revision}.";
         var normal=document.Styles[StyleNames.Normal]!;
         normal.Font.Name="Arial";
         normal.Font.Size=10;
@@ -33,7 +33,7 @@ static class ManualPdf
         section.PageSetup.LeftMargin=section.PageSetup.RightMargin="2.2cm";
         var header=section.Headers.Primary.AddParagraph(manual.Title);
         header.Format.Font.Size=8;
-        var footer=section.Footers.Primary.AddParagraph($"{manual.Id} · Revision {manual.Revision} · Fictional equipment for simulation · Page ");
+        var footer=section.Footers.Primary.AddParagraph($"{manual.Id} · Revision {manual.Revision} · Page ");
         footer.AddPageField();
         footer.AddText(" of ");
         footer.AddNumPagesField();
@@ -63,7 +63,6 @@ static class ManualPdf
         title.Format.SpaceBefore=40;
         title.Format.SpaceAfter=20;
         Table(section,[["Document control",""],["Document",manual.Id],["Revision",manual.Revision],["Date",manual.Date],["Applies to",manual.Applies]]);
-        Note(section,"Fictional document. The equipment, manufacturer data, limits and part numbers are invented for a software simulation. Do not use them for real equipment.");
         var heading=section.AddParagraph("Contents");
         heading.Format.Font.Size=14;
         heading.Format.Font.Bold=true;

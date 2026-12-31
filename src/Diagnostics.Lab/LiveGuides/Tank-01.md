@@ -1,6 +1,6 @@
-# Tank-01 simulated troubleshooting guide
+# Tank-01 troubleshooting guide
 
-Revision A. Applies to the independent 100 L tank in the live lab simulator.
+Revision A. Applies to the independent 100 L tank.
 
 ## §1 Level and flow
 

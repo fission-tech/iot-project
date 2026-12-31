@@ -17,6 +17,7 @@ try
         await AnswerChecks.RateLimit();
         AnalysisChecks.Run(directory);
         DocumentChecks.Run();
+        WordingChecks.Run(DocumentChecks.Repository);
     }
     if(part is null or "year")
     {

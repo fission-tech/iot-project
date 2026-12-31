@@ -1,4 +1,4 @@
-# Reads the fictional equipment PDFs into the document_sections table for the assistant's document search. Repeating replaces them.
+# Reads the equipment PDFs into the document_sections table for the assistant's document search. Repeating replaces them.
 $ErrorActionPreference='Stop'
 $repo=Split-Path $PSScriptRoot -Parent
 $compose=@('compose','-f',"$repo/compose.yaml",'-f',"$repo/compose.lab.yaml")

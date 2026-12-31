@@ -1,6 +1,6 @@
-# Pump-01 and Pump-02 simulated troubleshooting guide
+# Pump-01 and Pump-02 troubleshooting guide
 
-Revision A. Applies to the two independent pumps in the live lab simulator.
+Revision A. Applies to the two independent pumps.
 
 ## §1 Normal load response
 

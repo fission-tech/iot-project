@@ -14,7 +14,7 @@ async function refresh(){
  if(!card){
   card=node('article','');card.id=d.id;card.append(node('h2',d.id));
   const form=document.createElement('form');
-  form.innerHTML='<label>Load (%)<input name="load" type="number" min="0" max="100" step="1"></label><label>Running<select name="running"><option value="true">Running</option><option value="false">Stopped</option></select></label><label>Scenario<select name="scenario"></select></label><label>Severity (%)<input name="severity" type="number" min="0" max="100"></label><label>Repeat seed<input name="seed" type="number" min="1" max="10000"></label><button>Apply</button><button type="button" class="reset">Reset</button>';
+  form.innerHTML='<label>Load (%)<input name="load" type="number" min="0" max="100" step="1"></label><label>Running<select name="running"><option value="true">Running</option><option value="false">Stopped</option></select></label><label>Scenario<select name="scenario"></select></label><label>Severity (%)<input name="severity" type="number" min="0" max="100"></label><label>Variation<input name="seed" type="number" min="1" max="10000"></label><button>Apply</button><button type="button" class="reset">Reset</button>';
   for(const s of d.scenarios)form.elements.scenario.add(new Option(labels[s],s));
   for(const [k,v]of Object.entries(d.settings))form.elements[k].value=String(v);
   if(d.id==='Weather-01')for(const name of ['load','running','seed'])form.elements[name].closest('label').style.display='none';

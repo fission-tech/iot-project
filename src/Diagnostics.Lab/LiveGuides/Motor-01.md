@@ -1,6 +1,6 @@
-# Motor-01 simulated troubleshooting guide
+# Motor-01 troubleshooting guide
 
-Revision A. Applies to the motor in the live lab simulator.
+Revision A. Applies to the motor.
 
 ## §1 Temperature response
 

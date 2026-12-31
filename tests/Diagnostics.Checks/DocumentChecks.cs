@@ -12,7 +12,7 @@ using static Expect;
 
 static class DocumentChecks
 {
-    static readonly string Repository=FindRepository();
+    public static readonly string Repository=FindRepository();
     static string Folder=>Path.Combine(Repository,"docs/equipment");
     static string FindRepository()
     {

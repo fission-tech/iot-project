@@ -13,7 +13,7 @@ This guide covers the outdoor weather station Weather-01 and the way outdoor con
 
 ### 1.2 Site
 
-The site is a fictional plant room in a temperate climate. The building is ventilated but not heated or air-conditioned, so equipment temperature follows the weather. All times in the system are in UTC.
+The site is a plant room in a temperate climate. The building is ventilated but not heated or air-conditioned, so equipment temperature follows the weather. All times in the system are in UTC.
 
 ### 1.3 Weather station identification
 
@@ -106,7 +106,7 @@ A strong match between two curves does not prove cause. Load also follows a dail
 | Weekday nights | About 40 to 50 % |
 | Weekends | Smaller daytime peak, at about 50 % |
 
-Compare weekdays with weekdays. A quieter weekend is expected. In the live demonstration, operators set the load by hand and this pattern does not apply.
+Compare weekdays with weekdays. A quieter weekend is expected. When operators set the load by hand, this pattern does not apply.
 
 ## 6 Troubleshooting
 

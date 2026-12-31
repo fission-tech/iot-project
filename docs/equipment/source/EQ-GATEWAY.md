@@ -101,12 +101,12 @@ Readings that arrive late have a measurement time that is much earlier than thei
 
 | Data | Kept for |
 | --- | --- |
-| Live readings, full detail | 90 days |
+| One reading every 10 seconds | 90 days |
 | One-minute averages | 730 days |
 | Broker outage records on the gateway | Until removed by a person |
-| Generated past-year history | Kept separately, 15-minute snapshots, not removed automatically |
+| One reading every 15 minutes | Not removed automatically |
 
-Questions about a period more than 90 days ago cannot be answered from full-detail live readings.
+Questions about a period more than 90 days ago are answered from the readings every 15 minutes.
 
 ## 4 Alarms and events
 
