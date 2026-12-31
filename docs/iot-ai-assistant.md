@@ -35,7 +35,7 @@ The user set these requirements. They replace any conflicting earlier wording be
 **Closing scout incidents, 24 December 2026.** The user decided that an incident raised by the scout closes once the last five minutes look normal. Before, it waited for a review with a clean 24 hours.
 *Prototype choices, not yet confirmed by the user:* findings about slow drift or a reading that does not move still wait for a review, because they can look normal for five minutes. A reading that leaves its usual range again after its incident closed can be raised again at once. Repeated connection gaps and rejected findings stay quiet for three days, so a gap that no outage trigger saw is not reported again in that time.
 
-**Open questions, charts and reasoning, 28 December 2026.** The user set these requirements for the assistant. The main audience is older, non-technical people. The user approved step 1 of the plan, simple answers, and step 2, calculations with queries written by the model. Both are implemented. The measure for step 2, at least 27 of 30 test questions right, is still open. The rest is not built yet.
+**Open questions, charts and reasoning, 28 December 2026.** The user set these requirements for the assistant. The main audience is older, non-technical people. The user approved step 1 of the plan, simple answers, and step 2, calculations with queries written by the model. On 30 December 2026 the user approved step 3, charts, together with corrections for two kinds of wrong answers. All three are implemented. The measure for step 2, at least 27 of 30 test questions right, is still open. Open questions are not built yet.
 - Handle calculation and aggregation questions in general, without a separate tool for every type of question.
 - Create charts, such as line and bar charts, from the data on request.
 - Answer open questions such as "What happened in the week of 3 January?" by finding the relevant data and reasoning over it, not by repeating one tool's output.
@@ -43,7 +43,13 @@ The user set these requirements. They replace any conflicting earlier wording be
 
 With step 2 the user agreed to one read-only query tool, `calculate`. The model writes the query, and the database runs it and calculates. The earlier rule that the model never calculates became: every number comes from a query result, and the model never works numbers out in its head.
 
-*Proposed, not agreed:* the other steps of [the plan](assistant-answers-plan.md), with one chart tool whose data comes from those queries, more investigation steps per question, and a stronger model.
+The corrections agreed on 30 December are general rules, not fixed answers: a limit on a number must be stated with that number, and the dates choose between practice and live data.
+
+*Prototype choices for charts, not yet confirmed by the user:* charts are an option of `calculate` instead of a separate tool, the host writes the title instead of the model, and the page draws them with its own code instead of a downloaded library.
+
+**"What happened?" and questions about two devices, 31 December 2026.** The user approved step 4 of [the plan](assistant-answers-plan.md) and added a requirement: answer any question about how devices compare or relate, such as how one device was doing compared to another on a given day. The user asked for a plan that handles both together, and approved the [detailed design](assistant-answers-plan.md#step-4-in-detail) the same day.
+
+*Proposed, not agreed:* step 5 and a stronger model.
 
 The [plan](agentic-ai-plan.md) covers how to deliver this. The user approved the foundation phase, then phases 1 to 3 to be built in parallel, on 22 December 2026. These are implemented. Phase 4 is not agreed yet.
 

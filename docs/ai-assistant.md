@@ -72,8 +72,9 @@ The model requests tools and arguments. The .NET host checks the request against
 | compare_devices | Matching metric across 2–8 devices for the same source/window |
 | compare_periods | One metric in two periods, each with its own source, with a same-load comparison and the share of the change explained by another metric |
 | get_trend | Averages per hour, day or week with a slope, up to 62 points |
-| correlate_metrics | Relationship between two metrics, also with load held constant |
-| calculate | Any other number: totals, rankings, medians, counts, hours above a value, values per month or hour. The model writes the query and the database calculates |
+| correlate_metrics | Relationship between two metrics, also with load held constant. For two devices it says in words whether anything remains once each device's own workload and the weather are taken into account |
+| review_period | What stood out in a period of up to 92 days, for all or the named devices: every measurement against usual at the same workload and weather, missing readings, incidents and weather. Named devices are also compared with each other |
+| calculate | Any other number: totals, rankings, medians, counts, hours above a value, values per month or hour. The model writes the query and the database calculates. With `chart` set to line, bar or scatter, the page draws the result |
 | search_incidents | Past and current incident reports with review notes, 1–8 per call |
 | search_documents | Optional. Used when the MCP server offers it |
 
@@ -81,7 +82,7 @@ The model requests tools and arguments. The .NET host checks the request against
 
 Device and metric names ignore case, spaces, punctuation and leading zeros. A metric needs no device when only one device has it. Errors list the valid names, and the host asks the model to try again once before it gives up.
 
-Historical tools accept relative minutes or explicit timezone-aware fromUtc/toUtc timestamps. Source defaults to mqtt. Seed data requires an explicit request. Use origin=history for the generated past year, such as a calendar month. The maximum window is 31 days, or 366 days for history. A follow-up about another device or metric reuses the previous window when the duration and source match and the window ended less than 15 minutes ago. The answer says so. Asking about the same device and metric again reads a current window, as does refresh=true.
+Historical tools accept relative minutes or explicit timezone-aware fromUtc/toUtc timestamps. When `origin` is left out, the dates choose between live readings (mqtt) and the generated past year (history): the source with more of the period wins, and relative minutes mean live readings. A source that is asked for but has no readings in that period is refused with a hint if the other one has some. Seed data requires an explicit request. A period written as dates, also as midnight UTC on both sides, means midnight in the user's timezone. Any other time stays as written. The maximum window is 31 days, or 366 days for history. A follow-up about another device or metric reuses the previous window when the duration and source match and the window ended less than 15 minutes ago. The answer says so. Asking about the same device and metric again reads a current window, as does refresh=true.
 
 Example questions:
 
@@ -93,6 +94,8 @@ Example questions:
 - Which metrics does Tank-01 support?
 - How does Motor-01 temperature in January compare with now? Is the weather affecting it?
 - Is Pump-01 flow falling over the last month?
+- Did anything unusual happen last week?
+- How was Pump-01 doing compared to Pump-02 on 13 August 2026?
 - How many hours was Pump-01 above 45 °C in January 2026? Which month was the hottest?
 - Has Pump-01 had flow problems before?
 - How does data flow through this application?
@@ -119,16 +122,29 @@ Small models can misquote correct results, so the host checks the text before sh
 | Citations | `[D1]` must be a returned passage. A number found only in a document must cite that passage. If the model forgot the citation, the correction request names the passage. The host never adds a citation itself, because a limit from a manual could then pass as a reading. The host prints the document, section and page |
 | Normal ranges and limits | Need a passage from a manual. Without one the answer cannot say that a value is outside or within its normal range. When the user asks whether something is normal, safe or too hot, the host sends the model to the manuals once |
 | How often or how long | Averages, lowest and highest values cannot show that something was hot "more often". A `calculate` result can |
-| Calculations | Each number belongs to the device, month or weekday of its row or column, and must be quoted for that one. A value that covers only some readings, such as those at a high load, needs its condition in the same sentence. "Warmer than", "the hottest", "running" and "most of the month" must agree with the result. Months, weekdays and hours without a number must be in the result or the question |
+| Calculations | Each number belongs to the device, month or weekday of its row or column, and must be quoted for that one. A value that covers only some readings, such as those at a high load, needs its condition in the same sentence, next to that value: "pumped 900 litres and was above 55 °C for 5 hours" is refused if only the litres above 55 °C were counted. Its limit must be named with a comparison, so "during July" or "between 1 and 31 July" is not enough. A value of one day must be quoted for that day. "The highest was 61 °C" must name the highest value of the result if the result has one measured column, and "rose from 38 to 52 °C" must follow the order of its two dates. "Warmer than", "the hottest", "running" and "most of the month" must agree with the result. Months, weekdays and hours without a number must be in the result or the question |
+| Charts | "The chart shows" needs a chart that was drawn |
 | Causes | After a correlation, a comparison or a calculation, a sentence that states a cause must say probably, may or similar |
 | Tool names | Must not appear |
 | Hard words | Technical words that the user did not use lead to one request for simpler wording. If that does not help, the correct answer is still shown |
 
 If a check fails, the model gets one chance to correct the answer. If that fails too, the host shows the text up to the first paragraph with an unsupported value and says that the answer is not complete. If that is the first paragraph or a row of a list, or if the model becomes unavailable after its tool calls, the answer is the main result in one or two plain sentences written by the host. Raw results never replace an answer. An answer that uses only earlier results in the conversation says so.
 
-The check cannot judge reasoning, and it cannot tell whether a query asks the right question. A sentence that names no device can also borrow the wrong one from the sentence before it. **How I worked this out** therefore names the devices, measurements, period and limits of a calculation, and its technical details hold the query. A correct number can still be used for the wrong period, device or direction, and wording without numbers is mostly unchecked. The difference between two months can be quoted the wrong way round. Swapped values can pass in rare wordings, such as "Pump-02 (46.4 °C) was close to Motor-01 (45.3 °C)". If the name of a result column does not say what was measured, a missing condition is not noticed. Some correct wordings are rejected, and then the host's own sentence appears. For comparisons, the host therefore states the outcome itself, above the model's text. If the two disagree, trust the first sentence. Effects of weather and load are estimates. Equipment that is still warming up counts as running at the same load. A long list of readings can match a wrong number by chance. Tool selection can also be wrong, so the visible evidence remains important.
+The check cannot judge reasoning, and it cannot tell whether a query asks the right question. A sentence that names no device can also borrow the wrong one from the sentence before it. **How I worked this out** therefore names the devices, measurements, period and limits of a calculation, and its technical details hold the query. A correct number can still be used for the wrong period, device or direction, and wording without numbers is mostly unchecked. The difference between two months can be quoted the wrong way round when the sentence does not follow the form "from … to …". Swapped values can pass in rare wordings, such as "Pump-02 (46.4 °C) was close to Motor-01 (45.3 °C)". If the name of a result column does not say what was measured, a missing condition is not noticed. "Lowest" and "highest" are not checked when a result has several measured columns, or when the query itself returned only a top list. Some correct wordings are rejected, and then the host's own sentence appears. For comparisons, the host therefore states the outcome itself, above the model's text. If the two disagree, trust the first sentence. Effects of weather and load are estimates. Equipment that is still warming up counts as running at the same load. A long list of readings can match a wrong number by chance. Tool selection can also be wrong, so the visible evidence remains important.
 
-Each turn allows six calls, a 120-second total timeout and 8,000 characters of evidence. Large requests receive a message to narrow the question. When Groq reports a rate limit with a wait of up to 45 seconds, the host waits and retries that request once. It also retries once when Groq refuses the model's reply with status 400, which happens with malformed tool calls. A period that ends in the future, such as all of December during December, ends now.
+## Charts
+
+A chart is a calculation that the page draws, so the same query rules and number checks apply. The model chooses line, bar or scatter and writes the query. The host copies every point from the rows of the result and writes the title, units, device, period and notes itself. The device, period and source are the ones that were read. The title and unit follow from the column names in the model's query, so a wrongly named column gives a wrong title. `wwwroot/charts.js` draws it as SVG without a library.
+
+- One chart has one unit and at most 6 lines or bar colours, or 3 groups of dots. A result with another shape goes back to the model with a hint.
+- Bars start at zero. Hours of the day, weekdays, days, weeks, months and quarters without a value keep their place, unless the query left them out, as in "the three hottest months". The chart then says so, and a gap in the readings is a gap in the line.
+- **Show the numbers** below each chart lists all values. The arrow keys read single values.
+- A chart may have 1,200 rows. From more than 36 rows the model reads only the first, last, highest and lowest, so it can only quote those.
+- If the user asks for a chart and none was drawn, the host asks the model once more. If that fails too, the answer says that no chart could be drawn.
+
+## Limits of a turn
+
+Each turn allows six calls, a 120-second total timeout and 8,000 characters of evidence. Large requests receive a message to narrow the question. When Groq reports a rate limit with a wait of up to 45 seconds, the host waits and retries that request once. It also retries once when Groq refuses the model's reply with status 400, which happens with malformed tool calls. An empty or unreadable reply is asked for once more. A period that ends in the future, such as all of December during December, ends now.
 
 A question with one tool call sends about 14,000 to 16,000 characters over two requests. That is an estimated 4,000 to 5,000 tokens, plus the written answer. A correction adds about 1,300 tokens. Earlier turns add up to 1,700 per request. On a free tier of 8,000 tokens per minute, that is roughly one question a minute. Unknown tools and arguments are rejected. Failed tools do not authorize invented answers.
 
@@ -151,6 +167,8 @@ node tests/IoT.Checks/diagnostics-lab.cjs
 Scripted-model tests use actual stdio MCP and a SELECT-only connection. They cover discovery, invocation, follow-ups, corrected and rejected answers, persistence, invalid/forbidden calls, bounds, call limits, malformed output, timeout and recovery. `dotnet run --project tests/Diagnostics.Checks` covers the answer checks offline. Real-model checks separately verify native tool selection and answers against evidence.
 
 `calculation-live.test.cjs` asks the running assistant 30 calculation questions with known answers, three of which have no data. `Test-Assistant.ps1` runs a correct query for the other 27 without a model. One run with a real model needs about 70 requests, most of the free daily quota.
+
+`period-questions.json` holds 20 more questions: ten periods and ten about two or more devices. Set `IOT_QUESTION_FILE` to its path to ask these instead. `Test-Assistant.ps1` checks the reviews behind 16 of them without a model. The script marks answers by pattern, so read each answer before counting it: it accepted two wrong answers and refused one correct answer on 31 December.
 
 With the local assistant running, use `node tests/deployment/assistant-live.test.cjs` for real-model checks. This temporarily stops Pump-01 to verify stopped versus reporting, then restores its controls. It also creates saved test conversations. Run it while the local model is otherwise idle.
 

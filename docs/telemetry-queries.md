@@ -50,6 +50,26 @@ Two devices are aligned in 15-minute slots for generated history and one-minute 
 
 A live period of an hour does not average out the daily cycle, and results say so. Nearby samples are not independent, so no significance is claimed. Correlation does not prove cause.
 
+## Period review
+
+`PeriodQueries.cs` reads a period and the past year, and `PeriodReview.cs` compares them for the `review_period` tool. Neither needs a model.
+
+| Part | Rule |
+| --- | --- |
+| Usual | The median of past snapshots at the same workload and weather, as for the [deviation trigger](triggers.md). The reviewed period, and known incidents with the seven days before them, are left out |
+| Unusual | At least 45 minutes outside the usual range plus a margin. Interruptions of up to an hour are bridged. At most four findings per device |
+| Slow change | If nothing else stood out, the average of the whole period is compared with usual |
+| Not moving | The same value for three hours or more, if that is rare for this measurement and the workload changed meanwhile |
+| Missing | Readings of one device are missing while others were recorded. If nothing was recorded at all, this is reported separately and blamed on no device |
+| Not judged | Too few comparable times, for example because it was never this hot |
+| No comparable times | The average is compared with the week before instead, for example during the only heatwave of the year |
+| Two devices | Averages of every shared measurement, and the same at equal workload if at least 20% of each device's readings can be matched. A difference below half of the margin counts as about equal |
+| Behaved the same way | Nothing stood out for any of them, and any change against the week before was about the same. Different averages alone do not count, because every device has its own |
+
+The period keeps one source. It is cut at the border between generated and live readings, and the result says so.
+
+For two devices, `correlate_metrics` takes the workload of each device and the outdoor temperature out of both series. If less than a correlation of 0.3 or 1% of the movement remains, the result says that they only move together because both are busy at similar times and share the weather.
+
 ## Queries written by the model
 
 `CalculationQueries.cs` runs one SELECT that the model wrote, for the `calculate` tool. It has no GET route. The model names the devices, the metrics, the period and the source. The host resolves them, and the query sees one prepared table with only those readings:
@@ -66,7 +86,7 @@ Limits on what a query can reach:
 
 - It must be one SELECT of at most 1,500 characters and may call only listed functions. Comments, schema names, `pg_` names and recursion are refused.
 - It runs in a read-only transaction with an empty search path, so only the prepared table can be found.
-- It stops after 10 seconds. At most 60 rows, 8 columns and 3,500 characters come back.
+- It stops after 10 seconds. At most 60 rows, 8 columns and 3,500 characters come back. A chart may have 1,200 rows and 70,000 characters.
 - The database login can only read. It cannot reach the simulation truth.
 
 Some queries look right but give a wrong answer. They are refused with a hint, and the model can correct them:
@@ -74,6 +94,8 @@ Some queries look right but give a wrong answer. They are refused with a hint, a
 - A device name that was not selected, or a changed one such as `lower(device)`. It would match nothing and look like "never happened".
 - A limit on time in WHERE, such as a date, a month or "the last 7 days". The stated period would then be wrong. Repeating the stated period, hours of the day and weekdays are allowed, and so is limiting one column to a month with FILTER, to compare two months.
 - `max(time)` beside `max(temperature)`. That is the end of the data, not the time of the highest value.
+- A limit in WHERE that only some column names mention, such as `litres, hours_above_55 … WHERE temperature>55`. The litres would be limited too.
+- A share or percentage that was not multiplied by 100.
 - A number written into the query as a result, and result columns without a name.
 
 The result lists the devices, metrics, period, limits such as "temperature above 45" and the share of missing readings. When a limit, a month or a device belongs to one column only, the result says which. Months are listed only when they are whole and clear from the query. A selected device without readings is an error, not a zero. Units follow from the column names and are left open when that is not certain.
@@ -88,7 +110,7 @@ Incident search opens the assistant's SQLite store read-only. The host passes it
 
 ## Bounds and errors
 
-- Historical source is `mqtt`, `history` or `seed`, defaulting to `mqtt`. `history` is the [generated year](local-simulation.md#generated-history) with one snapshot every 15 minutes. Sources are never combined. Latest uses MQTT only.
+- Historical source is `mqtt`, `history` or `seed`. The GET routes default to `mqtt`. For the MCP tools the dates [choose the source](ai-assistant.md). `history` is the [generated year](local-simulation.md#generated-history) with one snapshot every 15 minutes. Sources are never combined. Latest uses MQTT only.
 - API timestamps require ISO 8601 with `Z` or an explicit timezone offset. Adjacent windows use `[from,to)`, including the start and excluding the end.
 - The default window is the last ten minutes. Maximum duration is 31 days, or 366 days for `history`. Reversed, empty or future-ending windows return 400.
 - History limit is 1–500, default 500. A separate truncation flag indicates more observations. Summary calculations cover the complete window regardless of this display limit.
