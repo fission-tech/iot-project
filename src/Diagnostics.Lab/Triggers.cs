@@ -21,7 +21,7 @@ static class Triggers
     public static bool Boolean(TelemetryQueries.Metric metric)=>metric.Register is "coil" or "discrete";
     public static bool Covers(Trigger trigger,string device)=>trigger.Device==device || trigger.Device==AllDevices;
     // How far outside the usual range is worth attention, for metrics without a configured limit.
-    public static double Margin(string unit)=>unit switch {"°C"=>1.5,"L/min"=>1.5,"bar"=>0.2,"mm/s"=>0.2,"A"=>0.5,"rpm"=>5,_=>5};
+    public static double Margin(string unit)=>UsualRange.Margin(unit);
 
     // Created once. Later changes belong to the operator and are kept in the incidents database.
     public static (string Key,Trigger Trigger)[] Defaults(IConfiguration monitoring)

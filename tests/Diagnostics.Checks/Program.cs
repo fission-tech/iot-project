@@ -3,16 +3,29 @@ using Diagnostics.Lab;
 // Offline checks. No Docker, database or real model.
 if(args is ["--scorecard",..var starts]) { Scorecard.Run(starts); return; }
 if(args is ["--documents"]) { await DocumentChecks.Database(); return; }
+if(args is ["--periods"]) { PeriodChecks.Print(); return; }
 var directory=Directory.CreateTempSubdirectory("diagnostics-checks-").FullName;
 try
 {
-    AnswerChecks.Run();
-    await AnswerChecks.RateLimit();
-    AnalysisChecks.Run(directory);
-    YearChecks.Run();
-    DocumentChecks.Run();
-    await IncidentChecks.Run(directory);
-    await SensingChecks.Run(directory);
+    // "--part answers|year|live" runs a third of the checks, so that they can run at the same time.
+    var part=args is ["--part",var name] ? name : null;
+    if(part is null or "answers")
+    {
+        AnswerChecks.Run();
+        await AnswerChecks.RateLimit();
+        AnalysisChecks.Run(directory);
+        DocumentChecks.Run();
+    }
+    if(part is null or "year")
+    {
+        YearChecks.Run();
+        PeriodChecks.Run();
+    }
+    if(part is null or "live")
+    {
+        await IncidentChecks.Run(directory);
+        await SensingChecks.Run(directory);
+    }
 }
 finally
 {

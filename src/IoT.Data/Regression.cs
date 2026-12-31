@@ -3,6 +3,34 @@ namespace IoT.Data;
 // Least squares of y on x, alone and with a second variable (load) held constant.
 public sealed record Regression(double Slope,double Correlation,double? ControlledSlope,double? ControlledCorrelation,double? ControlSlope)
 {
+    // How closely y and x still move together after the part that the controls explain is taken out of both, and which share of all movement of y that is. Null if nothing is left to compare.
+    public static (double Correlation,double Share)? Partial(double[] y,double[] x,double[][] controls)
+    {
+        if(y.Length<controls.Length+10) return null;
+        double Spread(double[] v) { var mean=v.Average(); return v.Sum(a=>(a-mean)*(a-mean)); }
+        // One control after the other, each without what the earlier ones already explain (Gram-Schmidt).
+        var used=new List<double[]>();
+        double[] Without(double[] v)
+        {
+            var mean=v.Average();
+            var rest=v.Select(a=>a-mean).ToArray();
+            foreach(var u in used)
+            {
+                var share=rest.Zip(u,(a,b)=>a*b).Sum()/u.Sum(b=>b*b);
+                rest=rest.Zip(u,(a,b)=>a-share*b).ToArray();
+            }
+            return rest;
+        }
+        foreach(var c in controls)
+        {
+            var rest=Without(c);
+            if(rest.Sum(a=>a*a)>1e-6*Math.Max(1e-9,Spread(c))) used.Add(rest);
+        }
+        var (left,right)=(Without(y),Without(x));
+        double yy=left.Sum(a=>a*a),xx=right.Sum(a=>a*a);
+        return yy<=1e-6*Spread(y) || xx<=1e-6*Spread(x) || yy<y.Length*1e-4 || xx<x.Length*1e-4 ? null : Math.Clamp(left.Zip(right,(a,b)=>a*b).Sum()/Math.Sqrt(yy*xx),-1,1) is var r ? (r,r*r*yy/Spread(y)) : null;
+    }
+
     public static Regression? Fit(IReadOnlyList<(double Y,double X,double? Control)> rows)
     {
         if(rows.Count<3) return null;

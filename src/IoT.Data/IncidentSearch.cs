@@ -6,12 +6,34 @@ namespace IoT.Data;
 public static class IncidentSearch
 {
     const int MaxText=280;
+    public sealed record Found(string Device,string Pattern,DateTime Started,DateTime? Closed,string? Report,string Decision,string? Note,bool Fictional);
+    // Incidents of these devices that overlap a period, oldest first.
+    public static Found[] Between(string path,string[] devices,DateTime from,DateTime to)
+    {
+        using var db=Open(path);
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT device,pattern,started,recovered,report,decision,note,origin FROM device_incidents WHERE started<$to AND (recovered IS NULL OR recovered>=$from) ORDER BY started,id";
+        cmd.Parameters.AddWithValue("$from",from.ToString("O"));
+        cmd.Parameters.AddWithValue("$to",to.ToString("O"));
+        using var rows=cmd.ExecuteReader();
+        var found=new List<Found>();
+        string? Text(int i)=>rows.IsDBNull(i) ? null : rows.GetString(i);
+        while(rows.Read())
+            if(devices.Contains(rows.GetString(0))) found.Add(new(rows.GetString(0),rows.GetString(1),TelemetryQueries.ParseTime(rows.GetString(2)),
+                Text(3) is { } end ? TelemetryQueries.ParseTime(end) : null,Text(4),Text(5) ?? "not reviewed",Text(6),Text(7)=="generated"));
+        return found.ToArray();
+    }
+    static SqliteConnection Open(string path)
+    {
+        if(!File.Exists(path)) throw new ArgumentException("No incident store is available yet.");
+        var db=new SqliteConnection(new SqliteConnectionStringBuilder {DataSource=path,Mode=SqliteOpenMode.ReadOnly,Pooling=false}.ToString());
+        db.Open();
+        return db;
+    }
     public static object Search(string path,string? device,DateTime? from,DateTime? to,int limit)
     {
         if(limit is <1 or >8) throw new ArgumentException("Limit must be 1–8.");
-        if(!File.Exists(path)) throw new ArgumentException("No incident store is available yet.");
-        using var db=new SqliteConnection(new SqliteConnectionStringBuilder {DataSource=path,Mode=SqliteOpenMode.ReadOnly,Pooling=false}.ToString());
-        db.Open();
+        using var db=Open(path);
         db.CreateFunction("device_key",(string name)=>TelemetryQueries.Key(name));
         // A store that the updated application has not opened yet lacks this column.
         using var column=db.CreateCommand();

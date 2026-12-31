@@ -46,11 +46,21 @@ public sealed class AnalysisQueries(TelemetryQueries data,string database)
             series.Add((device!,metric));
             return series.Count-1;
         }
+        // Slots in time order with the average of every series.
         int x=-1;
         if(influence is not null) { series.Add((other!,influence)); x=1; }
         var loadDevice=LoadDevice(d,m,other,influence);
         int load=Add(loadDevice,"Load");
         var running=new[] {Add(d,"Running"),other?.Id==d.Id ? -1 : Add(other,"Running")}.Where(i=>i>=0).ToArray();
+        var rows=new List<Row>();
+        await foreach(var (slot,values,samples) in Slots(series.ToArray(),window,SlotSeconds(d,window.Origin),ct))
+            if(values[0] is { } value && (x<0 || values[x].HasValue) && (load<0 || values[load].HasValue) && running.All(i=>values[i]>=1))
+                rows.Add(new(value,load<0 ? null : values[load],x<0 ? null : values[x],samples,slot));
+        return rows.ToArray();
+    }
+    // The average of every series per time slot, in time order, with the number of readings of the first one.
+    async IAsyncEnumerable<(long Time,double?[] Values,long Samples)> Slots((Device Device,Metric Metric)[] series,Window window,int seconds,[System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
         await using var db=new NpgsqlConnection(database);
         await db.OpenAsync(ct);
         await using var cmd=new NpgsqlCommand($"""
@@ -67,26 +77,52 @@ public sealed class AnalysisQueries(TelemetryQueries data,string database)
         cmd.Parameters.AddWithValue(window.Origin);
         cmd.Parameters.AddWithValue(window.FromUtc);
         cmd.Parameters.AddWithValue(window.ToUtc);
-        cmd.Parameters.AddWithValue(SlotSeconds(d,window.Origin));
+        cmd.Parameters.AddWithValue(seconds);
         await using var reader=await Execute(cmd,window.Origin,ct);
-        var rows=new List<Row>();
-        var slot=long.MinValue;
-        var values=new double?[series.Count];
+        long? slot=null;
+        var values=new double?[series.Length];
         long samples=0;
-        void Finish()
-        {
-            if(values[0] is { } value && (x<0 || values[x].HasValue) && (load<0 || values[load].HasValue) && running.All(i=>values[i]>=1))
-                rows.Add(new(value,load<0 ? null : values[load],x<0 ? null : values[x],samples,slot*SlotSeconds(d,window.Origin)));
-            Array.Clear(values);
-        }
         while(await reader.ReadAsync(ct))
         {
-            if(reader.GetInt64(0)!=slot) { Finish(); slot=reader.GetInt64(0); }
+            if(reader.GetInt64(0) is var next && next!=slot)
+            {
+                if(slot is { } done) yield return (done*seconds,values,samples);
+                (slot,values,samples)=(next,new double?[series.Length],0);
+            }
             values[reader.GetInt64(1)-1]=reader.GetDouble(2);
             if(reader.GetInt64(1)==1) samples=reader.GetInt64(3);
         }
-        Finish();
-        return rows.ToArray();
+        if(slot is { } last) yield return (last*seconds,values,samples);
+    }
+
+    // Two devices that work at the same times and stand in the same weather seem related. This tells whether anything is left once each device's own workload and the weather are taken into account.
+    // Workload counts with its square as well, because a flow does not rise in a straight line with it.
+    async Task<(bool? Remains,string[] Own)> Shared(Device d,Metric m,Device other,Metric influence,Window window,CancellationToken ct)
+    {
+        const string outdoor="OutdoorTemperature";
+        var weather=(await data.Inventory(ct)).FirstOrDefault(x=>x.Enabled && x.Metrics.Any(y=>y.Name==outdoor));
+        var series=new List<(Device Device,Metric Metric)> {(d,m),(other,influence)};
+        int Add(Device? device,string name)
+        {
+            if(device?.Metrics.FirstOrDefault(y=>y.Name==name) is not { } metric) return -1;
+            if(series.FindIndex(s=>s.Metric.Id==metric.Id && s.Device.Id==device.Id) is >=0 and var known) return known;
+            series.Add((device,metric));
+            return series.Count-1;
+        }
+        var (own,theirs,air)=(Add(d,"Load"),Add(other,"Load"),Add(weather,outdoor));
+        var running=new[] {Add(d,"Running"),Add(other,"Running")}.Where(i=>i>=0).ToArray();
+        var needed=new[] {0,1,own,theirs,air}.Where(i=>i>=0).Distinct().ToArray();
+        var rows=new List<double?[]>();
+        await foreach(var (_,values,_) in Slots(series.ToArray(),window,SlotSeconds(d,window.Origin),ct))
+            if(needed.All(i=>values[i].HasValue) && running.All(i=>values[i]>=1)) rows.Add(values);
+        double[] Column(int i,int power=1)=>rows.Select(r=>Math.Pow(r[i]!.Value,power)).ToArray();
+        // One of the two can be a workload itself.
+        var controls=new[] {own,theirs}.Where(i=>i>1).SelectMany(i=>new[] {Column(i),Column(i,2)}).Concat(air>1 ? [Column(air)] : []).ToArray();
+        var left=controls.Length==0 ? null : Regression.Partial(Column(0),Column(1),controls);
+        // A flow follows its own workload so exactly that hardly anything is left, and that rest says nothing.
+        return (left is { } rest ? Math.Abs(rest.Correlation)>=0.3 && rest.Share>=0.01 : null,
+            new[] {(Device:d,Metric:m,Column:0,Load:own),(Device:other,Metric:influence,Column:1,Load:theirs)}.Where(s=>s.Load>1 && Regression.Partial(Column(s.Column),Column(s.Load),[]) is { } r && Math.Abs(r.Correlation)>=0.5)
+                .Select(s=>$"{s.Device.Id} {s.Metric.Name} mainly follows the workload of {s.Device.Id} itself.").ToArray());
     }
 
     // The metric's own device supplies the load, otherwise the influencing device does.
@@ -256,9 +292,18 @@ public sealed class AnalysisQueries(TelemetryQueries data,string database)
         var load=LoadDevice(d,m,other,influence);
         var span=Span(rows);
         var covered=100*rows.Length*(double)SlotSeconds(d,window.Origin)/(window.ToUtc-window.FromUtc).TotalSeconds;
+        bool apart=d.Id!=other.Id && m.Name!="OutdoorTemperature" && influence.Name!="OutdoorTemperature";
+        (bool? remains,string[] own)=apart && Math.Abs(fit?.Correlation ?? 0)>=0.3 && span>=ShortestFit ? await Shared(d,m,other,influence,window,ct) : (null,[]);
+        var shared=remains switch {true=>"a link remains",false=>"nothing remains",_=>null};
         return new {device=d.Id,metric=m.Name,unit=m.Unit,influenceDevice=other.Id,influenceMetric=influence.Name,influenceUnit=influence.Unit,
             window,source=Source(window.Origin),slotMinutes=SlotSeconds(d,window.Origin)/60d,alignedSamples=rows.Length,coveragePercent=Round(Math.Min(100,covered)),
             correlation=Round(fit?.Correlation),slope=Round(fit?.Slope),
+            // In words, because the model has to explain it to someone who is not technical.
+            betweenDevices=!apart ? null : shared switch {
+                "nothing remains"=>"They only move together because both devices work hard at similar times and share the weather. Once each device's own workload and the weather are taken into account, no link remains. Nothing suggests that one affects the other.",
+                "a link remains"=>"A link remains even after each device's own workload and the weather are taken into account. The reason is not known.",
+                _=>Math.Abs(fit?.Correlation ?? 0)<0.3 ? "They do not clearly move together." : "It is not known whether this is more than similar working hours and the same weather." },
+            shared,ownWorkload=own.Length==0 ? null : own,
             withLoadConstant=load is null || fit?.ControlledSlope is null ? null : new {correlation=Round(fit.ControlledCorrelation),slope=Round(fit.ControlledSlope)},
             note=(fit is null ? "Too few samples, or one metric did not vary. " : load is not null && fit.ControlledSlope is null ? "Load and the influence moved together, so they cannot be separated. " : "")+
                 (rows.Length>0 && span<ShortestFit ? "Under 12 hours of readings, so this can be a coincidence. " : "")+(covered<90 ? $"Aligned readings cover only {Round(covered)}% of the period. " : "")+

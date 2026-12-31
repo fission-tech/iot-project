@@ -12,6 +12,7 @@ var database=Environment.GetEnvironmentVariable("IOT_DATA_CONNECTION") ??
 builder.Services.AddSingleton(new HttpClient {BaseAddress=new Uri("http://127.0.0.1:15300"),Timeout=TimeSpan.FromSeconds(5)});
 builder.Services.AddSingleton(s=>new TelemetryQueries(s.GetRequiredService<HttpClient>(),database));
 builder.Services.AddSingleton(new DocumentSearch(database));
+builder.Services.AddSingleton(s=>new PeriodQueries(s.GetRequiredService<TelemetryQueries>(),new SensingQueries(s.GetRequiredService<HttpClient>(),database),database));
 builder.Services.AddSingleton(s=>new AnalysisQueries(s.GetRequiredService<TelemetryQueries>(),database));
 builder.Services.AddSingleton(s=>new CalculationQueries(s.GetRequiredService<TelemetryQueries>(),database));
 builder.Services.AddMcpServer().WithStdioServerTransport().WithToolsFromAssembly();
