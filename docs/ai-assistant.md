@@ -54,7 +54,7 @@ The app saves trigger evidence first and runs model investigations one at a time
 
 Each model report states an outcome: likely fault, likely false alarm or inconclusive.
 
-Open **Investigation evidence** to inspect the reads. The trigger-based report remains available until a model report replaces it. **Approve report**, **Save correction** and **Reject report** record human review. A correction or rejection needs a reason. Later investigations of the same device and trigger name receive the reason, without the rejected or corrected text. Reviews of fictional past incidents are labelled as generated. Existing Pump-01 cases in `pump-incidents.db` are migrated with their IDs and reviews. All devices use the same model client. An alternative model needs support for the tool-call protocol used by the client.
+Open **Investigation evidence** to inspect the reads. The trigger-based report remains available until a model report replaces it. **Approve report**, **Save correction** and **Reject report** record human review. A correction or rejection needs a reason. Later investigations of the same device and trigger name receive the reason, without the rejected or corrected text. Existing Pump-01 cases in `pump-incidents.db` are migrated with their IDs and reviews. All devices use the same model client. An alternative model needs support for the tool-call protocol used by the client.
 
 For end-to-end verification, point `IOT_ASSISTANT_URL` at a live telemetry instance with fresh incident state and run `node tests/deployment/pump-monitor.test.cjs`. The check exercises a normal load change, restriction, recovery, feedback reuse and approval, then restores the simulator controls. `tests/deployment/sensing-live.test.cjs` checks triggers, an outage and the scout in the same way.
 
@@ -66,11 +66,11 @@ The model requests tools and arguments. The .NET host checks the request against
 | --- | --- |
 | list_devices | Registered devices, types and metric names/units |
 | get_device_status | Reporting count, running/stopped/unknown and polling state |
-| get_latest_readings | Latest retained live readings, units, quality and timestamps |
+| get_latest_readings | Latest readings, units, quality and timestamps |
 | get_metric_summary | Average/min/max, first/last change and coverage |
 | get_metric_history | Individual observations, limited to 1–40 per call |
-| compare_devices | Matching metric across 2–8 devices for the same source/window |
-| compare_periods | One metric in two periods, each with its own source, with a same-load comparison and the share of the change explained by another metric |
+| compare_devices | Matching metric across 2–8 devices for the same window |
+| compare_periods | One metric in two periods, with a same-load comparison and the share of the change explained by another metric |
 | get_trend | Averages per hour, day or week with a slope, up to 62 points |
 | correlate_metrics | Relationship between two metrics, also with load held constant. For two devices it says in words whether anything remains once each device's own workload and the weather are taken into account |
 | review_period | What stood out in a period of up to 92 days, for all or the named devices: every measurement against usual at the same workload and weather, missing readings, incidents and weather. Named devices are also compared with each other |
@@ -82,7 +82,7 @@ The model requests tools and arguments. The .NET host checks the request against
 
 Device and metric names ignore case, spaces, punctuation and leading zeros. A metric needs no device when only one device has it. Errors list the valid names, and the host asks the model to try again once before it gives up.
 
-Historical tools accept relative minutes or explicit timezone-aware fromUtc/toUtc timestamps. When `origin` is left out, the dates choose between live readings (mqtt) and the generated past year (history): the source with more of the period wins, and relative minutes mean live readings. A source that is asked for but has no readings in that period is refused with a hint if the other one has some. Seed data requires an explicit request. A period written as dates, also as midnight UTC on both sides, means midnight in the user's timezone. Any other time stays as written. The maximum window is 31 days, or 366 days for history. A follow-up about another device or metric reuses the previous window when the duration and source match and the window ended less than 15 minutes ago. The answer says so. Asking about the same device and metric again reads a current window, as does refresh=true.
+Historical tools accept relative minutes or explicit timezone-aware fromUtc/toUtc timestamps. All of them read [one history](local-simulation.md#one-history) with a reading every 15 minutes. Relative minutes and periods that the gateway captured use its 10-second readings, so short periods are seen in detail. A period written as dates, also as midnight UTC on both sides, means midnight in the user's timezone. Any other time stays as written. The maximum window is 366 days. A follow-up about another device or metric reuses the previous window when the duration matches and the window ended less than 15 minutes ago. The answer says so. Asking about the same device and metric again reads a current window, as does refresh=true.
 
 Example questions:
 
@@ -100,17 +100,15 @@ Example questions:
 - Has Pump-01 had flow problems before?
 - How does data flow through this application?
 
-For seed questions, supply its available time window from Data Explorer. A period with no seed observations should remain missing rather than being replaced with another period.
-
 ## Answer flow and bounds
 
 The model receives tool descriptions, current UTC/local time and bounded conversation context. It selects functions and arguments. The host validates allowed names and argument schemas, calls MCP and sends the results back. This replaces the earlier status-question regex and unrestricted latest-reading prompt.
 
 The readers are older, non-technical people. The model writes the answer in everyday words: first the answer itself, then a short explanation of what it means, the likely reason and what to check. Tool names, raw results, UTC times and words such as coverage, slope or correlation do not belong in an answer. All calculations happen in SQL or C#. The model may write the SQL for `calculate`, but it never works out a number itself.
 
-For a comparison the host writes the first sentence itself, such as "Pump-01 had the higher average temperature in the last hour: 43.7 °C, compared with 38.8 °C for Pump-02." It removes a repetition of that sentence from the model's text, but only if the repetition adds no new word or figure. When the model gives a reason for a difference, the host adds that this is likely, not proven. Below an answer that uses generated history or fictional incidents, the host adds a line such as "The readings in January 2026 are made-up practice data, not live readings." Citations such as `[D1]` are checked and then shown as a source line below the answer.
+For a comparison the host writes the first sentence itself, such as "Pump-01 had the higher average temperature in the last hour: 43.7 °C, compared with 38.8 °C for Pump-02." It removes a repetition of that sentence from the model's text, but only if the repetition adds no new word or figure. When the model gives a reason for a difference, the host adds that this is likely, not proven. Answers, pages and manuals do not call the equipment or its readings simulated. That is a decision of the user, and an offline check covers it. Citations such as `[D1]` are checked and then shown as a source line below the answer.
 
-**How I worked this out** names the source, live readings or generated practice data, the period, the figures and any missing readings. The host writes it from the saved tool results, so it also works for older conversations.
+**How I worked this out** names the period, the figures and any missing readings. The host writes it from the saved tool results, so it also works for older conversations.
 
 Small models can misquote correct results, so the host checks the text before showing it:
 
@@ -123,6 +121,7 @@ Small models can misquote correct results, so the host checks the text before sh
 | Normal ranges and limits | Need a passage from a manual. Without one the answer cannot say that a value is outside or within its normal range. When the user asks whether something is normal, safe or too hot, the host sends the model to the manuals once |
 | How often or how long | Averages, lowest and highest values cannot show that something was hot "more often". A `calculate` result can |
 | Calculations | Each number belongs to the device, month or weekday of its row or column, and must be quoted for that one. A value that covers only some readings, such as those at a high load, needs its condition in the same sentence, next to that value: "pumped 900 litres and was above 55 °C for 5 hours" is refused if only the litres above 55 °C were counted. Its limit must be named with a comparison, so "during July" or "between 1 and 31 July" is not enough. A value of one day must be quoted for that day. "The highest was 61 °C" must name the highest value of the result if the result has one measured column, and "rose from 38 to 52 °C" must follow the order of its two dates. "Warmer than", "the hottest", "running" and "most of the month" must agree with the result. Months, weekdays and hours without a number must be in the result or the question |
+| Period reviews | "Nothing unusual", "stopped", "higher than usual" and "did better" must agree with the review of that device. An answer must name every device that stood out and both devices of a comparison, and say when much of the period was not recorded. A difference from a device's own usual cannot be quoted as a difference between two devices. A cause that a person confirmed counts only for that device. The time of day of a finding is not checked |
 | Charts | "The chart shows" needs a chart that was drawn |
 | Causes | After a correlation, a comparison or a calculation, a sentence that states a cause must say probably, may or similar |
 | Tool names | Must not appear |
@@ -166,7 +165,7 @@ node tests/IoT.Checks/diagnostics-lab.cjs
 
 Scripted-model tests use actual stdio MCP and a SELECT-only connection. They cover discovery, invocation, follow-ups, corrected and rejected answers, persistence, invalid/forbidden calls, bounds, call limits, malformed output, timeout and recovery. `dotnet run --project tests/Diagnostics.Checks` covers the answer checks offline. Real-model checks separately verify native tool selection and answers against evidence.
 
-`calculation-live.test.cjs` asks the running assistant 30 calculation questions with known answers, three of which have no data. `Test-Assistant.ps1` runs a correct query for the other 27 without a model. One run with a real model needs about 70 requests, most of the free daily quota.
+`calculation-live.test.cjs` asks the running assistant 30 calculation questions with known answers, three of which have no data. `Test-Assistant.ps1` runs a correct query for the other 27 without a model. `assistant-tools.test.cjs` takes 1, 2 or 3 as an argument to run one third, so that the parts can run at the same time. One run with a real model needs about 70 requests, most of the free daily quota.
 
 `period-questions.json` holds 20 more questions: ten periods and ten about two or more devices. Set `IOT_QUESTION_FILE` to its path to ask these instead. `Test-Assistant.ps1` checks the reviews behind 16 of them without a model. The script marks answers by pattern, so read each answer before counting it: it accepted two wrong answers and refused one correct answer on 31 December.
 

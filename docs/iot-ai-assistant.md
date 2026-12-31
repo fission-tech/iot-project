@@ -29,6 +29,16 @@ The user set these requirements. They replace any conflicting earlier wording be
 - **Fictional knowledge.** Create detailed fictional PDF documents for the equipment. PDF ingestion and RAG are now in scope.
 - **No ML.** Focus on agentic AI. Predictive ML and model training stay out of scope.
 
+## Direction update, 31 December 2026
+
+The user set these requirements. They replace any conflicting wording in this brief, in particular the earlier rules to label practice data and to keep generated history apart from live readings.
+
+- **No simulation labels for users.** Answers, pages, manuals and guides do not say that the equipment or the data is simulated, generated, fictional or practice data. Developer documentation still says so. Injected causes stay hidden from the assistant, as before.
+- **One source of truth for readings.** Everything the assistant says about the past comes from one record, `device_history`, with a reading every 15 minutes. The gateway's 10-second readings feed it. They are read directly only for current values, monitoring and a closer look at a period that the gateway captured.
+- **No holes after a start.** The application is not always running. Each start fills all the time that is missing before the assistant opens. Captured readings are used wherever they exist. The equipment model supplies the rest. Stored readings are never overwritten.
+
+These three are implemented, reviewed and in use since the same day. Chats saved before that keep their old wording. Details are under [one history](local-simulation.md#one-history).
+
 **Separate tabs, 24 December 2026.** The user asked for incidents to move out of the conversations into their own tab, because they are shared and hid the chat. **Incidents** holds alerts, reports, triggers and scout reviews. Once monitoring has answered, its label shows the number of open incidents and any monitoring problem, so both stay visible from the chat.
 *Prototype choice, not yet confirmed by the user:* latest readings, Data Explorer and the equipment documents also moved to a third tab, **Devices and data**, because they pushed the conversation down too.
 
@@ -43,11 +53,11 @@ The user set these requirements. They replace any conflicting earlier wording be
 
 With step 2 the user agreed to one read-only query tool, `calculate`. The model writes the query, and the database runs it and calculates. The earlier rule that the model never calculates became: every number comes from a query result, and the model never works numbers out in its head.
 
-The corrections agreed on 30 December are general rules, not fixed answers: a limit on a number must be stated with that number, and the dates choose between practice and live data.
+The corrections agreed on 30 December are general rules, not fixed answers: a limit on a number must be stated with that number, and the dates choose the readings. Since 31 December there is only one history to choose.
 
 *Prototype choices for charts, not yet confirmed by the user:* charts are an option of `calculate` instead of a separate tool, the host writes the title instead of the model, and the page draws them with its own code instead of a downloaded library.
 
-**"What happened?" and questions about two devices, 31 December 2026.** The user approved step 4 of [the plan](assistant-answers-plan.md) and added a requirement: answer any question about how devices compare or relate, such as how one device was doing compared to another on a given day. The user asked for a plan that handles both together, and approved the [detailed design](assistant-answers-plan.md#step-4-in-detail) the same day.
+**"What happened?" and questions about two devices, 31 December 2026.** The user approved step 4 of [the plan](assistant-answers-plan.md) and added a requirement: answer any question about how devices compare or relate, such as how one device was doing compared to another on a given day. The user asked for a plan that handles both together, and approved the [detailed design](assistant-answers-plan.md#step-4-in-detail) the same day. It is implemented and reviewed. The agreed measure, 17 of 20 new questions right, is still open because the daily quota ran out after 8.
 
 *Proposed, not agreed:* step 5 and a stronger model.
 
@@ -56,7 +66,7 @@ The [plan](agentic-ai-plan.md) covers how to deliver this. The user approved the
 ## Starting point and boundaries
 
 - Preserve the .NET 8 Modbus TCP gateway, registry, Sparkplug B over MQTT, Mosquitto and qbee deployment. Reuse the existing decoder, Historian and TimescaleDB where appropriate. Verify available sources at runtime. The edge deployment alone does not guarantee historical access.
-- All equipment, faults, incidents and equipment manuals are simulated. Use the actual gateway path for live simulation tests. Clearly distinguish seeded history, replay time and live observations.
+- All equipment, faults, incidents and equipment manuals are simulated. Use the actual gateway path for live simulation tests. Developer documentation says so. What users see does not.
 - [Aarij's Diagnostics Lab](simulated-diagnostics.md) provides seeded SQLite runs, a local Qwen model via llama.cpp, saved chats, basic manual retrieval, reports and an experimental forecast. Assess each part on its merits. Its separate database, model and architecture are not binding decisions.
 - Default to Groq's free tier with `openai/gpt-oss-20b`. Keep local Qwen available as an explicit alternative. The model chooses which allowed chat tool to request and with what arguments. The .NET host validates and executes read-only requests locally and sends the needed simulated evidence to the selected model. Groq conversations use their own SQLite files. Its replay mode uses the simulated corpus without the optional live observation snapshot.
 - Use port 5400 for the single local Groq operator dashboard. Reuse `state/assistant/data` for conversations and incident reports when replacing the dashboard process.
@@ -90,9 +100,9 @@ Both pumps use consistent definitions and units. The [local simulation guide](lo
 
 ## Layer 0 decision — Data and storage
 
-Run live simulation every 10 seconds. Keep synthetic history repeatable. A generated year at 15-minute resolution supports long-period comparisons, stored apart from live readings and their 90-day retention. Previous gateway readings are unnecessary for the PoC. No deletion is requested. Schema changes are allowed if needed. Keep injected causes and evaluation answers inaccessible to the assistant.
+Run live simulation every 10 seconds. Keep synthetic history repeatable. A generated year at 15-minute resolution supports long-period comparisons. It and the captured readings form one record, `device_history`, which outlives the 90-day retention of the 10-second readings. Previous gateway readings are unnecessary for the PoC. No deletion is requested. Schema changes are allowed if needed. Keep injected causes and evaluation answers inaccessible to the assistant.
 
-Run the simulator, registry, gateway, broker, Historian and TimescaleDB locally without Grafana or qbee. The telemetry pipeline stays local. The configured cloud model receives selected evidence for drafting. Reuse the existing TimescaleDB database for readings and device events. Scope local queries to lab/lab-gw. Keep SQLite for conversations, incidents and prototype replay runs. Distinguish seeded observations from live readings independently of the Sparkplug historical flag.
+Run the simulator, registry, gateway, broker, Historian and TimescaleDB locally without Grafana or qbee. The telemetry pipeline stays local. The configured cloud model receives selected evidence for drafting. Reuse the existing TimescaleDB database for readings and device events. Scope local queries to lab/lab-gw. Keep SQLite for conversations, incidents and prototype replay runs. The column `captured` records for developers which readings came through the gateway. The assistant does not see it.
 
 ## Incremental plan
 

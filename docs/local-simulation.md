@@ -1,6 +1,6 @@
 # Local simulation
 
-The simulator has four independent fictional devices and a weather station, with 26 metrics and a 10-second update/poll interval. Controls use the same device model as the small history generator. These simplified relationships are for this PoC and do not represent certified equipment specifications.
+The simulator has four independent fictional devices and a weather station, with 26 metrics and a 10-second update/poll interval. Controls use the same device model as [the history](#one-history). These simplified relationships are for this PoC and do not represent certified equipment specifications.
 
 ## Start and inspect
 
@@ -20,7 +20,7 @@ docker cp dotnet-mqtt-demo-lab-certs-1:/public/broker.crt state/assistant/broker
 
 The payload is Sparkplug B Protobuf. Use `schemas/sparkplug_b.proto` and message type `org.eclipse.tahu.protobuf.Payload` in MQTTX's receive schema decoder.
 
-To start the assistant with live readings too, use `./scripts/Start-DiagnosticsLab.ps1 -LocalTelemetry`. At [the assistant](http://127.0.0.1:5400), open the **Devices and data** tab and use **Simulation controls** or the [Data Explorer](telemetry-queries.md) to view history, summaries and comparisons. History is bounded to 500 observations per selected metric. Current readings use MQTT observations only. Grafana and cloud connectivity are unnecessary.
+To start the assistant with live readings too, use `./scripts/Start-DiagnosticsLab.ps1 -LocalTelemetry`. At [the assistant](http://127.0.0.1:5400), open the **Devices and data** tab and use **Device controls** or the [Data Explorer](telemetry-queries.md) to view history, summaries and comparisons. History is bounded to 500 observations per selected metric. Current readings use MQTT observations only. Grafana and cloud connectivity are unnecessary.
 
 ## Controls
 
@@ -74,33 +74,45 @@ Addresses start at zero. Numeric holding registers are signed 16-bit values scal
 | Tank-01 | LowLevelAlarm | coil 1 | boolean | true at level <=20 |
 | Weather-01 / 5 | OutdoorTemperature | holding 0 | °C | about -6 to 34 |
 
-## Generated history
+## One history
 
-There are two datasets. The same command creates both. With the local services running, execute:
+Everything the assistant says about the past comes from one record, the view `device_history`, with a reading every 15 minutes and no holes. It has three parts:
+
+| Part | Where it comes from |
+| --- | --- |
+| Captured | The last good reading of each quarter of an hour that the gateway sent |
+| Filled | The equipment model, for the time that the lab was not running |
+| Since the last start | The view reads the gateway's newest readings directly. The quarter of an hour that is still running has its newest reading |
+
+The first two are stored in `device_history_15m`, about 900,000 readings and 240 MB for a year. They stay after the gateway's 10-second readings are deleted, which happens after 90 days. The column `captured` tells them apart for developers. The assistant and its pages do not show the difference.
+
+### Filling what is missing
+
+`Start-DiagnosticsLab.ps1 -LocalTelemetry` does this at every start, before the assistant opens. It takes about five seconds. The first start creates a whole year.
+
+1. It lists every quarter of an hour without a reading from any device.
+2. It copies captured readings where they exist.
+3. It fills the rest from the equipment model. The model runs from the first day at its normal 10-second step, so the same time always gets the same readings.
+
+Nothing that is stored is changed, so repeating it is safe. After the computer slept with the lab open, restart the assistant or run this:
 
 ```powershell
-./scripts/Seed-LabHistory.ps1
+./scripts/Update-LabHistory.ps1
 ```
 
-### A year of history
+Limits:
 
-The live equipment model runs through the past twelve months at its normal 10-second step. One snapshot is kept every 15 minutes, about 900,000 readings and 240 MB in total. It includes weather, daily and weekly production patterns, sudden and gradual faults, frozen sensors, outages and a heatwave. Running the command again adds the time since the last run. The faults keep their original dates.
+- If one device was silent while others reported, that stays visible as an outage. If all were silent, for example because the gateway stopped, the next start fills the time. An incident about it stays.
+- Filled readings follow the model's normal production pattern, not the settings that were last chosen under **Device controls**. A fault that was switched on there ends where the captured readings end.
+- If the lab stays off for more than 90 days, the 10-second readings since its last start are gone and the model fills that time too.
+- The newest part is calculated from the 10-second readings with every question, so it gets slower the longer the lab runs without a restart. Restart it every week or two, or run the command above.
+- The command needs the owner login of the database, and the registry and simulator must be running. It rejects changed metric IDs instead of making a second copy.
 
-The readings are in their own table, `simulated_history`, because live readings are deleted after 90 days. Queries select them with `origin=history`. The Data Explorer lists them as **Generated history (past year)**.
+### Faults in the first year
 
-Thirteen faults and events are planned. Eight have a fictional past incident with a report and a human review, including corrections and two false alarms. They appear in the incident list marked **Fictional past incident**, and later investigations can use their reviews. The other five were never noticed. They exist only in `simulation_private.faults`, so they can test whether the agent finds them. Outages appear as missing readings. The generated year has no connection events.
+The first year includes weather, daily and weekly production patterns, sudden and gradual faults, frozen sensors, outages and a heatwave. Thirteen are planned, with fixed dates. No new ones are added later. Eight have a past incident with a report and a human review, including corrections and two false alarms. The other five were never noticed. They exist only in `simulation_private.faults`, so they can test whether the agent finds them. Outages appear as missing readings without connection events.
 
-The command writes past incidents to the assistant's data folder and the seed connection needs table-creation rights. Start the simulator first so that the registry and Historian know every device.
-
-### Small fleet-v1 dataset
-
-This creates 60 snapshots per device across ten minutes, starting two hours before the first run's UTC hour. It covers normal operation, a load change, restriction or a frozen sensor, a Pump-01 communication gap and recovery. There are 1,465 measurement rows because five Pump-01 snapshots are unavailable. No waiting or model inference is needed.
-
-The seed command writes directly to TimescaleDB using the same formulas and register precision as live simulation. Live readings travel through Modbus, the gateway, MQTT and Historian. `readings.origin` distinguishes `seed` from `mqtt`. Measurement and database receipt timestamps are separate. Older rows have an unknown receipt time.
-
-Rerunning the command preserves the original time anchor and adds no duplicate observations. Keep the registry's metric IDs stable for repeat runs. The command rejects a changed identity map rather than generating a second copy under different IDs.
-
-Injected labels are in `simulation_private.truth` and `simulation_private.faults`. The assistant's existing SELECT-only login has no access to this schema. Public measurement history exposes observations and source, without injected cause labels.
+The assistant's SELECT-only login has no access to `simulation_private`. `readings` may still hold a small older dataset with `origin='seed'`. Nothing uses it any more.
 
 ## Verification and stop
 
@@ -110,7 +122,7 @@ dotnet run --project tests/IoT.Checks -- --simulation-only
 node tests/deployment/lab.test.cjs
 ```
 
-The first checks the generated year, detection rules and incident handling, and needs no running services. The second checks model relationships, recovery, repeatability, input bounds, independent devices, tank balance, weather and register encoding. The third requires the local services and Chrome. It exercises browser controls, real Modbus failure/recovery and settings persistence, then restores the original controls.
+The first checks the year of history, detection rules and incident handling, and needs no running services. The second checks model relationships, recovery, repeatability, input bounds, independent devices, tank balance, weather and register encoding. The third requires the local services and Chrome. It exercises browser controls, real Modbus failure/recovery and settings persistence, then restores the original controls.
 
 Stop data collection explicitly when finished:
 

@@ -7,28 +7,27 @@ Start `./scripts/Start-DiagnosticsLab.ps1 -LocalTelemetry` and open [the assista
 ## Use the explorer
 
 1. Select a device and metric. Inventory and Status show the full gateway.
-2. Select Live MQTT history, Generated history or Seed history. Selecting generated or seed data fills its available time range. This only reads existing observations.
-3. Set From and To using your laptop's local time. The browser converts them to UTC. API results display UTC.
-4. Select History or Summary. For Compare, select two or more compatible devices in the Compare devices list.
+2. Set From and To using your laptop's local time. The browser converts them to UTC. API results display UTC.
+3. Select History or Summary. For Compare, select two or more compatible devices in the Compare devices list.
 
 Summary includes valid/invalid sample counts, minimum, maximum, sample-weighted average, first/last valid values, their observation times and observed change. Empty results return null statistics rather than zero. Good-quality, non-null, finite values contribute to these statistics.
 
 Coverage counts occupied polling slots, including slots with bad readings. Missing slots are an estimate based on the current polling interval. Extra samples within the same slot do not mask gaps. Historical changes to polling interval or engineering units are not reconstructed. Units and register definitions come from the current registry.
 
-Comparisons use one metric, source and time window with matching units and numeric/boolean kind. Highest-average devices are reported only when every requested device has valid samples. Review coverage before interpreting this result. Equal averages retain all ties.
+Comparisons use one metric and time window with matching units and numeric/boolean kind. Highest-average devices are reported only when every requested device has valid samples. Review coverage before interpreting this result. Equal averages retain all ties.
 
 ## APIs
 
-The base URL is `http://127.0.0.1:5400/api/data`. Data Explorer uses `GET /api/data/seed-window?device=Pump-01&metric=Temperature` to get the time bounds for a metric's seed data. Add `origin=history` for the generated year. Its `window` field is null when the metric has no such observations.
+The base URL is `http://127.0.0.1:5400/api/data`.
 
 | GET route | Parameters | Result |
 | --- | --- | --- |
 | /devices | none | Inventory, equipment types for the known local catalogue, interfaces, units and metric definitions |
 | /status | none | Registered/reporting counts, per-device running state, partial telemetry and independent polling status |
 | /latest | optional device, metric | Latest retained MQTT observations, units, quality, enabled state and staleness |
-| /history | device, metric, optional from, to, origin, limit | Chronological observations with measurement/receipt times and truncation flag |
-| /summary | device, metric, optional from, to, origin | Full-window statistics and coverage |
-| /compare | devices (comma-separated), metric, optional from, to, origin | Per-device summaries and highest-average devices |
+| /history | device, metric, optional from, to, limit | Chronological observations with measurement/receipt times and truncation flag |
+| /summary | device, metric, optional from, to | Full-window statistics and coverage |
+| /compare | devices (comma-separated), metric, optional from, to | Per-device summaries and highest-average devices |
 
 Metric can be its permanent registry ID or an unambiguous name. Names ignore case, spaces, punctuation and leading zeros. `/latest` accepts a metric without a device when only one device has it. Unknown devices or metrics return 404. Device identity includes the gateway node. This local service is configured for `lab/lab-gw`. A different `node` query returns 404, so an identically named device from another gateway cannot be queried accidentally. Additional gateways require explicit registry mappings later.
 
@@ -46,9 +45,9 @@ The MCP tools use these functions in `AnalysisQueries.cs`. They have no GET rout
 | Correlation | Correlation and slope, alone and with load held constant. Needs at least three aligned slots |
 | Trend | Averages per hour, day or week, and a least-squares slope over all samples. Buckets start at the window's start, so a window from local midnight gives local days |
 
-Two devices are aligned in 15-minute slots for generated history and one-minute slots for live data. Same-load, influence and correlation results leave out slots where the equipment was stopped. Only good, finite values count. Load comes from the metric's own device, or from the influencing device when it has none.
+Two devices are aligned in 15-minute slots, or in one-minute slots for a closer look. Same-load, influence and correlation results leave out slots where the equipment was stopped. Only good, finite values count. Load comes from the metric's own device, or from the influencing device when it has none.
 
-A live period of an hour does not average out the daily cycle, and results say so. Nearby samples are not independent, so no significance is claimed. Correlation does not prove cause.
+A period of an hour does not average out the daily cycle, and results say so. Nearby samples are not independent, so no significance is claimed. Correlation does not prove cause.
 
 ## Period review
 
@@ -61,25 +60,27 @@ A live period of an hour does not average out the daily cycle, and results say s
 | Slow change | If nothing else stood out, the average of the whole period is compared with usual |
 | Not moving | The same value for three hours or more, if that is rare for this measurement and the workload changed meanwhile |
 | Missing | Readings of one device are missing while others were recorded. If nothing was recorded at all, this is reported separately and blamed on no device |
-| Not judged | Too few comparable times, for example because it was never this hot |
+| Not judged | Too few comparable times, for example because it was never this hot, or temperatures that were still settling in the three hours after a start or interruption |
+| Too little recorded | A device with readings for less than half of the period is not called normal. From 10% without any recording, the result gives the share that was recorded |
+| Incidents | A store that cannot be read is reported as such, not as "no incidents" |
 | No comparable times | The average is compared with the week before instead, for example during the only heatwave of the year |
 | Two devices | Averages of every shared measurement, and the same at equal workload if at least 20% of each device's readings can be matched. A difference below half of the margin counts as about equal |
 | Behaved the same way | Nothing stood out for any of them, and any change against the week before was about the same. Different averages alone do not count, because every device has its own |
 
-The period keeps one source. It is cut at the border between generated and live readings, and the result says so.
+The period is cut at the first and the last reading of the history, and the result says so.
 
-For two devices, `correlate_metrics` takes the workload of each device and the outdoor temperature out of both series. If less than a correlation of 0.3 or 1% of the movement remains, the result says that they only move together because both are busy at similar times and share the weather.
+For two devices, `correlate_metrics` takes the workload of each device and the outdoor temperature out of both series. If less than a correlation of 0.3 or 1% of the movement remains, the result says that they only move together because both are busy at similar times and share the weather, and that these readings do not show an effect of one on the other. That is no proof that there is none. Two workloads have nothing else to be compared at, so for those it only says that both are busy at similar times.
 
 ## Queries written by the model
 
-`CalculationQueries.cs` runs one SELECT that the model wrote, for the `calculate` tool. It has no GET route. The model names the devices, the metrics, the period and the source. The host resolves them, and the query sees one prepared table with only those readings:
+`CalculationQueries.cs` runs one SELECT that the model wrote, for the `calculate` tool. It has no GET route. The model names the devices, the metrics and the period. The host resolves them, and the query sees one prepared table with only those readings:
 
 | Column | Content |
 | --- | --- |
 | time | When the reading was taken. Days, months and hours follow the user's timezone |
 | slot | The same for readings of different devices in one polling interval |
 | device | The device's name |
-| hours | The time one row stands for: a quarter of an hour in the generated year, the polling interval for live data. `sum(hours)` is a duration |
+| hours | The time one row stands for: a quarter of an hour, or the polling interval for a closer look. `sum(hours)` is a duration |
 | one per metric | For example `temperature`, `load` or `outdoor_temperature`. Only good, finite values |
 
 Limits on what a query can reach:
@@ -102,17 +103,19 @@ The result lists the devices, metrics, period, limits such as "temperature above
 
 Known gaps: a subquery that sorts by time and has a LIMIT, or numbers its rows, can still shorten the period. A fixed number inside a longer calculation is not noticed.
 
-A live reading stands for one polling interval, so durations assume the current interval. Missing readings make a duration too short.
+In a closer look a reading stands for one polling interval, so durations assume the current interval. Missing readings make a duration too short.
 
 ## Incidents
 
-Incident search opens the assistant's SQLite store read-only. The host passes its path in `IOT_INCIDENT_DATABASE`. It returns the report, decision, review note and whether the incident is live or fictional. Reports and notes are cut to 280 characters.
+Incident search opens the assistant's SQLite store read-only. The host passes its path in `IOT_INCIDENT_DATABASE`. It returns the report, decision, and review note. Reports and notes are cut to 280 characters.
 
 ## Bounds and errors
 
-- Historical source is `mqtt`, `history` or `seed`. The GET routes default to `mqtt`. For the MCP tools the dates [choose the source](ai-assistant.md). `history` is the [generated year](local-simulation.md#generated-history) with one snapshot every 15 minutes. Sources are never combined. Latest uses MQTT only.
+- All windows read [one history](local-simulation.md#one-history) with a reading every 15 minutes.
+- A closer look reads the gateway's 10-second readings behind it. It applies up to 31 days when every finished quarter of an hour was captured, and only while these readings are still kept (90 days). The last minutes, up to 30, always use it, so right after a start they show what the devices do now and report the time before as missing.
+- A window of a few minutes between two readings of the history is widened to the quarter of an hour around it. The result states the widened window. Period reviews never use it. Latest values always come from the gateway.
 - API timestamps require ISO 8601 with `Z` or an explicit timezone offset. Adjacent windows use `[from,to)`, including the start and excluding the end.
-- The default window is the last ten minutes. Maximum duration is 31 days, or 366 days for `history`. Reversed, empty or future-ending windows return 400.
+- The default window is the last ten minutes. Maximum duration is 366 days. Reversed, empty or future-ending windows return 400.
 - History limit is 1–500, default 500. A separate truncation flag indicates more observations. Summary calculations cover the complete window regardless of this display limit.
 - Comparison accepts 2–8 distinct devices with matching units and metric kind.
 - Invalid requests return 400, unknown resources 404 and unavailable registry/database dependencies 503. A database outage does not prevent reading registry inventory.

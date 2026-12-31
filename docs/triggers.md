@@ -56,7 +56,7 @@ The usual range is the median of comparable past readings, plus or minus three r
 
 If the weather is unknown, or the device has no load, hour of day and time of year stand in for what is missing. Flow, pressure, vibration and the like are compared by load over the whole year. If fewer than 40 snapshots on 14 days match, the search widens once by 70%. If that is still too few, the trigger says so and does not judge.
 
-The past readings are the [generated year](local-simulation.md#generated-history) and the last 30 days of live readings. The last 24 hours are left out, and so are known incidents. For faults that build up slowly, the seven days before detection are left out too. A slow fault that nobody reported still counts as usual. Rejecting a report puts its period back, because the readings were normal after all. The range is recalculated every six hours.
+The past readings are the last year of [the history](local-simulation.md#one-history). The last 24 hours are left out, and so are known incidents. For faults that build up slowly, the seven days before detection are left out too. A slow fault that nobody reported still counts as usual. Rejecting a report puts its period back, because the readings were normal after all. The range is recalculated every six hours.
 
 The heatwave shows why weather matters. The motor is warmer, but not for that outdoor temperature. If it is hotter than ever before, there is nothing to compare with and no judgement is made.
 

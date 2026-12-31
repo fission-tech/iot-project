@@ -27,8 +27,8 @@ A scorecard runs from phase 0: hidden scenarios measure missed faults, false ala
 
 | Item | Definition |
 | --- | --- |
-| Generated year | Table `simulated_history`, queried with `origin=history`, one snapshot every 15 minutes |
-| Weather | Device `Weather-01`, metric `OutdoorTemperature`, live and in the generated year |
+| History | View `device_history`, one reading every 15 minutes. It replaced the separate table `simulated_history` on 31 December |
+| Weather | Device `Weather-01`, metric `OutdoorTemperature`, live and in the history |
 | Hidden faults | Table `simulation_private.faults`. The assistant's login cannot read it. `reported` marks faults that have a past incident |
 | Incidents | SQLite table `device_incidents`. `origin` is `live` or `generated`, `outcome` is `likely_fault`, `likely_false_alarm` or `inconclusive`, and `decision` is `approved`, `corrected` or `rejected` |
 

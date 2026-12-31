@@ -86,6 +86,14 @@ At least 17 of 20 new questions are right: 6 periods with a known problem, 4 qui
 - The simulated devices do not influence each other. They share only the weather and similar working hours. The assistant can say that two devices move together, and must not claim that one causes the other.
 - The year holds some unreported faults. The review may find them, but it cannot name a cause that nobody recorded.
 - 20 questions need about 40 to 80 model requests, most of one day's free allowance.
+- The answer check compares sentences with the review, but it does not check the time of day of a finding, loose verdicts such as "the healthier pump", or an invented cause worded with "could not".
+- One turn reads at most 8,000 characters. A review of three months followed by a second large result can exceed that, and the answer then shows only what was found so far.
+
+### State on 31 December 2026
+
+Implemented and independently reviewed. The offline, database and scripted chat tests pass, including the reviews behind 16 of the 20 questions.
+
+**The measure of 17 out of 20 is not met yet, because the daily quota ran out.** The current model answered 8 of the 20 questions, with versions from before the review: 6 right (one of them as the application's own plain sentence, because the model's text was refused), 1 with only a list of figures, and 1 wrong (the heatwave, corrected since but not asked again). The other 12, and a complete run of the final version, still have to be done. The same is true for the check that the 30 questions of step 2 did not get worse.
 
 ## Test questions
 
