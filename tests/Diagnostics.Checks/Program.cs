@@ -12,6 +12,7 @@ try
     if(part is null or "answers")
     {
         AnswerChecks.Run();
+        ReviewChecks.Run();
         await AnswerChecks.RateLimit();
         AnalysisChecks.Run(directory);
         DocumentChecks.Run();

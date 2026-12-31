@@ -11,6 +11,8 @@ try {
     if($LASTEXITCODE) {throw 'Assistant test build failed.'}
     Push-Location $repo
     try { & node tests/deployment/assistant-tools.test.cjs; if($LASTEXITCODE){throw 'Assistant tool checks failed.'}
-        & node tests/deployment/calculation-live.test.cjs queries; if($LASTEXITCODE){throw 'Calculation checks failed.'} }
+        & node tests/deployment/calculation-live.test.cjs queries; if($LASTEXITCODE){throw 'Calculation checks failed.'}
+        $env:IOT_QUESTION_FILE='./period-questions.json'
+        try { & node tests/deployment/calculation-live.test.cjs queries; if($LASTEXITCODE){throw 'Period review checks failed.'} } finally { $env:IOT_QUESTION_FILE=$null } }
     finally {Pop-Location}
 } finally { $env:IOT_DATA_CONNECTION=$previous }

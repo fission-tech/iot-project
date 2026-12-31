@@ -10,7 +10,7 @@ namespace Diagnostics.Lab;
 // Compares a written answer with the tool results it is based on. Anything returned by Problems must not be shown.
 // It proves that each number, date, name and citation exists in the results. It cannot prove that a number is used for
 // the right period or that the reasoning is right, so the host states the outcome of a comparison itself.
-sealed class AnswerCheck
+sealed partial class AnswerCheck
 {
     const RegexOptions Loose=RegexOptions.IgnoreCase|RegexOptions.CultureInvariant;
     const string Month=@"(?<month>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|(?-i:May)|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?";
@@ -29,7 +29,7 @@ sealed class AnswerCheck
     static readonly Regex Rose=new(@"\b(?:rose|risen|rises|rising|increas(?:ed|es|ing)|climbed|warmed|gained|went up)\b",Loose);
     static readonly Regex Fell=new(@"\b(?:fell|fallen|falls|falling|dropped|drops|decreas(?:ed|es|ing)|declined|cooled|went down)\b",Loose);
     static readonly Regex Change=new("differ|change",Loose);
-    public static readonly Regex Causal=new(@"\bcaus|because|due to|driven|drives|explain|influenc|affect|result of|leads? to|\bcomes? from\b|\bmak(?:es?|ing)\b[^.]{0,40}\b(?:cool|warm|hott|cold|high|low)er\b|thanks to",Loose);
+    public static readonly Regex Causal=new(@"\bcaus|(?<!\bthe\s)\bheats?\b(?=\s+(?:up\s+)?\p{L}+-\d)|because|due to|driven|drives|explain|influenc|affect|result of|leads? to|\bcomes? from\b|\bmak(?:es?|ing)\b[^.]{0,40}\b(?:cool|warm|hott|cold|high|low)er\b|thanks to",Loose);
     // The assistant can only read, so it never did, or will do, any of this. "Start with the pumps" and "change the period" are harmless.
     const string Actions=@"(?:stop|start|restart|reset|turn|switch|shut|power|adjust|repair|fix|clean|clos|open|disabl|enabl|acknowledg|chang|lower|rais|increas|reduc|paus)(?:p?ed|d|e|[pt]?ing)?";
     const string Adverbs=@"(?:(?:now|just|also|already|successfully)\s+)*";
@@ -60,9 +60,16 @@ sealed class AnswerCheck
     static readonly Regex Remaining=new(@"\b(?:rest|remainder|remaining|otherwise|other times)\b",Loose);
     static readonly Regex Runs=new(@"(?<!\b(?:not|never|without|n't)\s(?:\w+\s)?)\b(?:running|ran|runs|in operation|(?:switched|turned|was|is) on)\b",Loose);
     static readonly Regex Stops=new(@"\b(?:not|never|without|n't)\s(?:\w+\s)?running\b|\b(?:stop\w*|standstill|standing still|stood still|idle|(?:switched|turned|was|is) off|shut down|paused)\b",Loose);
-    static readonly Regex Conditional=new(@"\b(?:when|while|whenever|during|with|above|below|over|under|only|if|between|at night|nights?|mornings?|afternoons?|evenings?|daytime|weekends?|weekdays?|running|stopped|\w+days?)\b",Loose);
+    // How a sentence can say which readings a number covers: at some times, while running, or beyond a limit ("when it was hot"). A bare "during" or "between" says nothing.
+    static readonly Regex Sometimes=new(@"\b(?:nights?|overnight|mornings?|afternoons?|evenings?|daytime|midnight|noon|weekends?|weekdays?|during the (?:day|week)|by day|work\w* days?|(?:early|late|busy|quiet|first|last) hours|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|shifts?|(?:working|office|business) hours|\d{1,2}(?::\d\d)?\s*(?:am|pm)|\d{1,2}:\d\d|after dark|only (?:at|on|in|during)|in (?:that|those|these) (?:time|hours?))\b",Loose);
+    static readonly Regex Working=new(@"\b(?:running|ran|runs|operat\w+|working|pumping|active|(?:was|is|were|are) (?:on|off)|with (?:the )?[\w-]+ (?:on|off)(?!\s+\d)|stopped|idle|standstill|(?:switched|turned) (?:on|off)|in (?:that|those|these) (?:time|hours?))\b",Loose);
+    static readonly Regex Beyond=new(@"\b(?:when|while|whenever|with|under|at|during|(?:in|on)(?=\s+\p{L}+\s+(?:days?|nights?|hours?|weather|conditions)))\b(?:(?!\bthan\b)[^,.;])*?\b(?:high|higher|heavy|heavier|hot|hotter|hard|harder|warm|warmer|low|lower|light|lighter|cold|colder|cool|cooler|freezing|busy)\b(?!\s+(?:than|rate|"+Month+@"))|\bin the (?:heat|cold)\b|\b(?:at|in|under) (?:those|these|such) (?:temperatures|loads|speeds|levels|conditions)\b|\b(?:above|over|below|under|beyond|past) (?:that|this|the) (?:limit|level|value|temperature|load|threshold)\b",Loose);
+    // Column names that already hold a highest or lowest value.
+    static readonly Regex Peak=new("(?:^|_)(?:\\p{L}+est|min|max|minimum|maximum|peak)(?:_|$)",Loose);
     // "I would check it because…" gives a reason for the advice, not for the reading.
     static readonly Regex Advice=new(@"^\W*(?:I would|I['’]d|you (?:should|could)|if you|please|check|watch|look)\b",Loose);
+    // "The chart shows" and "here is a bar chart", but not "I cannot draw a chart".
+    static readonly Regex Pictured=new(@"(?<!\b(?:not|cannot|unable to|n['’]t|no way to)\s(?:[^.!?]{0,40}\s)?)\b(?:the|this|here(?:['’]s| is| are)|below is|(?:drawn|drew|made|created|plotted|see|added))\s+(?:(?:a|an|the|your|this)\s+)?(?:\w+\s+)?(?:charts?|graphs?|plots?|diagrams?)\b(?!\s+(?:cannot|can['’]t|could))",Loose);
     static readonly Regex ToolName=new(@"\b[a-z]+(?:_[a-z]+)+\b");
     static readonly (string Pattern,string Hint)[] HardWords=[(@"\bcoverage\b","say that some readings are missing instead of coverage"),(@"\b(?:data )?samples?\b|\bdata points?\b","say readings instead of samples"),
         (@"\b(?:correlat\w*|slope|r²|r\^2|r-?squared)(?!\w)","say that two things move together instead of correlation, slope or r²"),(@"\b(?:mqtt|origin)\b","leave out origin and mqtt"),
@@ -73,9 +80,9 @@ sealed class AnswerCheck
     record Value(double Number,string? Unit,string Field,string? Device,string? Metric,string? Ref,Scope? Scope=null);
     // What a calculated number is about. Selected means that only some readings were used, such as those at a high load.
     // Dated means that only the time was limited. Months are the ones that this number was limited to, so naming one of them names the condition. Apart means that the devices measure different things, so a number cannot belong to the wrong one. On is false for a result about standing still.
-    record Scope(string[] Devices,string? Device,Label About,bool Selected=false,bool Apart=false,bool? On=null,int[]? Months=null,bool Dated=false);
+    record Scope(string[] Devices,string? Device,Label About,bool Selected=false,bool Apart=false,bool? On=null,int[]? Months=null,bool Dated=false,(double Value,string Column)[]? Limits=null,bool Running=false);
     // Text is another name of a row, such as "Weekend", and Others are the names of all rows.
-    record Label(int? Month=null,int? Weekday=null,string? Text=null,string[]? Others=null);
+    record Label(int? Month=null,int? Weekday=null,string? Text=null,string[]? Others=null,(int Month,int Day)? Day=null);
     // Happened lists the devices for which something was found above or below the limit. Null means that the result does not say.
     record Limited(string Operator,double Value,string? Unit,string[] Devices,string[]? Happened,bool Average);
     // Zone is only set for a claim that names it. A clock time without a zone must be the user's.
@@ -94,18 +101,27 @@ sealed class AnswerCheck
     readonly HashSet<int> weekdays=[],hours=[],stated=[],periods=[];
     // Results with one number per device, month, weekday or other name, to check which one is higher.
     readonly List<Dictionary<string,double>> ranked=[];
+    // The highest or lowest value of one device over time.
+    readonly List<(Scope Scope,int End)> ends=[];
+    readonly HashSet<object> compared=new(ReferenceEqualityComparer.Instance),highest=new(ReferenceEqualityComparer.Instance),lowest=new(ReferenceEqualityComparer.Instance);
     bool calculated,lasting,mostly,standing;
+    readonly bool drawn;
     readonly StringBuilder names=new();
     readonly HashSet<string> devices=[];
     readonly List<(string Ref,string Section,string Page)> passages=[];
     readonly Dictionary<string,(string Reporting,string Running)> states=[];
-    readonly ToolEvidence[] evidence;
+    // Fresh evidence was read for this question, the rest for earlier ones.
+    readonly ToolEvidence[] evidence,fresh;
     readonly string asks;
 
     // Evidence includes earlier turns still in the conversation and the device list given to the model.
-    public AnswerCheck(string question,ToolEvidence[] evidence,DateTime now)
+    public AnswerCheck(string question,ToolEvidence[] evidence,DateTime now,int earlier=0)
     {
+        // Of a long chart the model has only read some rows, so only those can support its figures.
+        evidence=evidence.Select(e=>ToolAnswer.Drawn(e) ? e with { Result=ToolAnswer.Shorter(e.Result) } : e).ToArray();
         this.evidence=evidence.Where(e=>!e.Error).ToArray();
+        fresh=evidence.Skip(earlier).Where(e=>!e.Error && e.Name!="list_devices").ToArray();
+        drawn=evidence.Any(ToolAnswer.Drawn);
         asks=question=Normalize(question);
         Known(now);
         var rest=ReadDates(question,out var dates);
@@ -129,6 +145,15 @@ sealed class AnswerCheck
                     AddDuration(name=="days" ? TimeSpan.FromDays(length) : TimeSpan.FromMinutes(length));
             if(e.Name=="calculate") Calculated(e);
             else Add(JsonNode.Parse(e.Result),"",null,null,null,null);
+        }
+        foreach(var e in this.evidence.Where(e=>e.Name=="review_period")) Review(JsonNode.Parse(e.Result)!,fresh.Contains(e));
+        foreach(var e in this.evidence.Where(e=>e.Name is "review_period" or "search_incidents")) notes.AddRange(ToolAnswer.Items(JsonNode.Parse(e.Result)!,"incidents").Select(i=>$"{i["reviewNote"]}").Where(n=>n.Length>0));
+        foreach(var link in this.evidence.Where(e=>e.Name=="correlate_metrics").Select(e=>JsonNode.Parse(e.Result)!).Where(d=>d["betweenDevices"] is not null))
+        {
+            // The result itself says why two devices move together, and "the two readings" counts them.
+            notes.Add($"{link["betweenDevices"]}");
+            values.Add(new(2,"","count",null,null,null));
+            if($"{link["betweenDevices"]}".Contains("Nothing suggests")) unrelated.Add(($"{link["device"]}",$"{link["influenceDevice"]}"));
         }
         if(states.Count>0)
             foreach(var count in new[] {states.Values.Count(s=>s.Reporting=="reporting"),states.Values.Count(s=>s.Running=="equipment running"),states.Values.Count(s=>s.Running=="equipment stopped")})
@@ -192,8 +217,11 @@ sealed class AnswerCheck
             if(Text("ref") is { } r) passages.Add((r,Text("section") ?? "",o["page"]?.ToString() ?? ""));
             if(Text("reportingState") is { } reporting && Text("runningState") is { } running) states[device!]=(reporting,running);
             if(Start(o) is { } from && End(o) is { } to && to>from) AddDuration(to-from);
+            if(o["average"] is JsonValue here && o["weekBefore"] is JsonValue there && here.TryGetValue<double>(out var after) && there.TryGetValue<double>(out var before)) values.Add(new(after-before,unit,"differenceFromBefore",device,metric,reference));
+            // "7 °C higher than usual"
+            if((o["average"] ?? o["averageThen"]) is JsonValue a && (o["usual"] ?? o["usualThen"]) is JsonValue b && a.TryGetValue<double>(out var average) && b.TryGetValue<double>(out var usual)) values.Add(new(average-usual,unit,"differenceFromUsual",device,metric,reference));
             // A summary repeats the values below it in words, without the sign that the direction check needs.
-            foreach(var (name,value) in o) if(name is not ("unit" or "ref" or "summary" or "alreadyShown" or "id")) Add(value,name,unit,device,metric,reference);
+            foreach(var (name,value) in o) if(name is not ("unit" or "ref" or "summary" or "alreadyShown" or "id" or "comparison" or "notes" or "reviewed" or "nothingUnusual" or "ownWorkload" or "betweenDevices")) Add(value,name,unit,device,metric,reference);
         }
         else if(node is JsonArray list)
         {
@@ -211,7 +239,7 @@ sealed class AnswerCheck
             }
         }
         static DateTime? Start(JsonObject o)=>When(o["fromUtc"] ?? o["startedUtc"]);
-        static DateTime? End(JsonObject o)=>When(o["toUtc"] ?? o["recoveredUtc"]);
+        static DateTime? End(JsonObject o)=>When(o["toUtc"] ?? o["recoveredUtc"] ?? o["endedUtc"]);
         static DateTime? When(JsonNode? n)=>n is not null && DateTimeOffset.TryParse(n.ToString(),CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal,out var t) ? t.UtcDateTime : null;
     }
     // Rows of a query that the model wrote. The host knows the devices, metrics, units and period it covered.
@@ -230,6 +258,8 @@ sealed class AnswerCheck
         // A month or day without a year belongs to the period of the query.
         void Month(int month,int? day=null) { for(var m=new DateTime(from.Year,from.Month,1);m<=to;m=m.AddMonths(1)) if(m.Month==month) moments.Add(new(m.Year,m.Month,day,null,null)); }
         foreach(var m in months) Month(m);
+        // "The chart runs from January to December" is right, although only some of its rows are here.
+        if(data["onlySome"] is not null && ToolAnswer.Time(data["firstTime"]) is { } begin && ToolAnswer.Time(data["lastTime"]) is { } end) { Month(begin.ToLocalTime().Month);Month(end.ToLocalTime().Month); }
         if((from.Year,from.Month)==(to.Year,to.Month)) periods.Add(from.Month);
         // Dates and hours that a column was limited to, as in FILTER (WHERE time>='2026-07-01').
         foreach(var m in Regex.Matches(sql,@"'(\d{4}-\d{2}-\d{2})[^']*'").Cast<Match>()) Time(m.Groups[1].Value,true);
@@ -247,6 +277,7 @@ sealed class AnswerCheck
         var table=new List<(string? Row,string Column,string? Named,double Number)>();
         // 0 hours or 0 stops means that nothing was found. An average load of 0 is a finding, and without a unit it is not clear.
         double? Finding(double number,string? unit,string name)=>number!=0 || !(unit is null or "" or "hour" or "minute" or "day" || unit=="%" && Regex.IsMatch(name,"percent|pct|share",Loose)) ? 1 : unit is null ? null : 0;
+        var figures=new List<(Scope Scope,string Column,double Number)>();
         bool yesNo=rows.Any(r=>r.Any(c=>c is JsonValue v && v.TryGetValue<bool>(out _)));
         var findings=new List<(string Column,string? Device,double? Found)>();
         // Columns such as weekend_average and weekday_average name two groups as well.
@@ -267,11 +298,11 @@ sealed class AnswerCheck
                 else if(row[i] is JsonValue v && v.TryGetValue<string>(out var text))
                 {
                     if(covered.Contains(text)) device=text;
-                    else if(ToolAnswer.Time(v) is { } time && char.IsDigit(text[0]) && text.Length>=10) about=about with { Month=time.ToLocalTime().Month };
+                    else if(char.IsDigit(text[0]) && text.Length>=10 && ToolAnswer.Local(v) is { } time) about=about with { Month=time.Month,Day=ToolAnswer.Named(columns[i].Name,"month|quarter") ? null : (time.Month,time.Day) };
                     else
                     {
                         ReadDates(text,out var dates);
-                        foreach(var d in dates.Where(d=>d.Month is not null)) { about=about with { Month=d.Month };if(d.Year is null) Month(d.Month!.Value,d.Day); }
+                        foreach(var d in dates.Where(d=>d.Month is >=1 and <=12)) { about=about with { Month=d.Month };if(d.Year is null) Month(d.Month!.Value,d.Day); }
                         if(dates.Count==0 && others[i].Contains(text)) about=about with { Text=text,Others=others[i] };
                     }
                     Add(v,columns[i].Name,null,null,null,null);
@@ -296,9 +327,12 @@ sealed class AnswerCheck
                 bool lasts=unit is "hour" or "minute" or "day";
                 var state=conditions.Where(c=>$"{c["column"]}"=="running" && Counts(c["for"]?.ToString(),name)).Select(c=>$"{c["operator"]}{c["value"]}" is ">0" or "=1" or ">=1").Distinct().ToArray();
                 var scope=new Scope(covered,own.Length==1 ? own[0] : own.Length>1 ? null : device ?? columns[i].Device,month is not null ? about with { Month=month } : group is not null ? about with { Text=group,Others=groups } : about,
-                    !(lasts || unit is null or "" or "%" or "litre") && (conditions.Any(c=>c["unit"] is not null && Counts(c["for"]?.ToString(),name)) || month is null && partly.Any(p=>Counts(p,name))),
-                    apart,state is [var on] ? on : null,partly.Contains(name) ? months : null,partly.Contains(name) && !conditions.Any(c=>Counts(c["for"]?.ToString(),name)));
+                    // The name of a duration, a count or a share of the time says what was counted. A stopped pump moves no litres, so "while running" changes no total.
+                    !(lasts || unit is null or "" || unit=="%" && Regex.IsMatch(name,"percent|pct|share",Loose)) && (conditions.Any(c=>c["unit"] is not null && Counts(c["for"]?.ToString(),name) && !(unit=="litre" && $"{c["column"]}"=="running" && state is [true])) || month is null && partly.Any(p=>Counts(p,name))),
+                    apart,state is [var on] ? on : null,partly.Contains(name) ? months : null,partly.Contains(name) && !conditions.Any(c=>Counts(c["for"]?.ToString(),name)),
+                    conditions.Where(c=>c["unit"] is not null && $"{c["unit"]}"!="boolean" && Counts(c["for"]?.ToString(),name)).Select(c=>(c["value"]!.GetValue<double>(),$"{c["column"]}")).ToArray(),state.Length>0);
                 values.Add(new(number,unit,name,scope.Device,metrics.Length==1 ? metrics[0] : null,null,scope));
+                if(!Peak.IsMatch(name)) figures.Add((scope,name,number));
                 table.Add((rowName,name,own.Length==1 ? own[0] : month is { } k ? CultureInfo.InvariantCulture.DateTimeFormat.GetMonthName(k) : group,number));
                 if(!yesNo) findings.Add((name,scope.Device,Finding(number,unit,name)));
                 // 116.5 hours may also be written as 4.9 days.
@@ -317,6 +351,16 @@ sealed class AnswerCheck
             else if(!columns.Where((_,i)=>Number(row,i) is not null).Any() && row.Any(c=>c is not null)) findings.Add(("*",device,1));
         }
         calculated=true;
+        // The highest and lowest value of a device over all rows, or of a row over all devices. If the query left rows out, the others are not known.
+        // With several measurements, "the hottest month" can stand beside its litres.
+        if(data["cut"] is null && numeric.Count==1 && !numeric.Any(Change.IsMatch)) foreach(var group in figures.GroupBy(f=>(object)(f.Column,f.Scope.Device)).Where(g=>g.Count()>2).Concat(figures.GroupBy(f=>(object)(f.Column,f.Scope.About)).Where(g=>g.Count()>1)))
+            foreach(var f in group)
+            {
+                compared.Add(f.Scope);
+                bool alone=group.All(x=>x.Scope.Device==f.Scope.Device);
+                if(f.Number>=group.Max(x=>x.Number)) { highest.Add(f.Scope);if(alone) ends.Add((f.Scope,1)); }
+                if(f.Number<=group.Min(x=>x.Number)) { lowest.Add(f.Scope);if(alone) ends.Add((f.Scope,-1)); }
+            }
         bool zero=$"{data["note"]}".Contains("duration is 0");
         foreach(var c in conditions)
         {
@@ -331,7 +375,7 @@ sealed class AnswerCheck
         ranked.AddRange(table.Where(x=>!Regex.IsMatch(x.Column,"below|under|cool|cold|freez|low",Loose)).GroupBy(x=>x.Column).Select(g=>g.Select(x=>(Name:x.Row,x.Number)).ToArray())
             .Append(rows.Length==1 ? table.Where(x=>x.Named is not null).Select(x=>(Name:x.Named,x.Number)).ToArray() : [])
             .Where(g=>g.Length>1 && g.All(x=>x.Name is not null) && g.DistinctBy(x=>x.Name).Count()==g.Length).Select(g=>g.ToDictionary(x=>x.Name!,x=>x.Number,StringComparer.OrdinalIgnoreCase)));
-        foreach(var count in new[] {rows.Length,covered.Length}) values.Add(new(count,"","count",null,null,null));
+        foreach(var count in new[] {data["rowCount"]?.GetValue<int>() ?? rows.Length,covered.Length}) values.Add(new(count,"","count",null,null,null));
         if(zero) foreach(var unit in new[] {"","hour","minute","day","%"}) values.Add(new(0,unit,"count",covered.Length==1 ? covered[0] : null,null,null,new(covered,covered.Length==1 ? covered[0] : null,new())));
         // Whether something can be said about how often or how long.
         lasting|=columns.Any(c=>c.Unit is "" or "%" or "hours" or "minutes" or "days") || rows.Length>2;
@@ -341,6 +385,13 @@ sealed class AnswerCheck
     bool Fits(Value v,Quote q,string sentence)
     {
         if(v.Scope is not { } s) return true;
+        // "Rose from 38 °C in January to 52 °C in July" ties each number to the date right after it.
+        if(Regex.Match(sentence[Math.Min(q.End,sentence.Length)..],@"^\s*(?:in|on)\s+(?:the\s+)?(?<date>(?:week of\s+)?(?:\d{1,2}(?:st|nd|rd|th)?\s+)?\p{L}+(?:\s+\d{1,2}\b)?)",Loose) is {Success:true} next)
+        {
+            ReadDates(next.Groups["date"].Value,out var after);
+            if(after.FirstOrDefault(d=>d.Month is not null && d.Day is not null) is { } follows && s.About.Day is { } its && its!=(follows.Month!.Value,follows.Day!.Value)) return false;
+            if(MonthsIn(next.Groups["date"].Value).Cast<int?>().FirstOrDefault() is { } m && s.About.Month is { } month0 && month0!=m) return false;
+        }
         string[] Devices(string text)=>devices.Where(d=>Mentions(text,d)).ToArray();
         var named=Devices(sentence);
         if(named.Length>0 && named.All(d=>!s.Devices.Contains(d))) return false;
@@ -348,10 +399,20 @@ sealed class AnswerCheck
         // "Pump-01 averaged 44 °C and Pump-02 47.5 °C" ties each value to the name in its own part of the sentence.
         if(named.Length>1 && s.Device is not null && !s.Apart && Near(sentence,q,Devices) is { } near && s.Device!=near) return false;
         bool Own(object own,Func<string,object[]> said)=>said(sentence) is not {Length:>0} all || all.Contains(own) && (all.Length==1 || Near(sentence,q,said) is not { } one || one.Equals(own));
+        if(s.About.Day is { } date)
+        {
+            // "Between 3 and 9 August the highest value was 61 °C" names a period, and "on 5 August" names the day of the value.
+            var whole=sentence;
+            sentence=Period.Replace(sentence,m=>new string(' ',m.Length));
+            if(!Own(date,t=>{ ReadDates(t,out var dates);return dates.Where(d=>d.Month is not null && d.Day is not null).Select(d=>(d.Month!.Value,d.Day!.Value)).Distinct().Cast<object>().ToArray(); })) return false;
+            sentence=whole;
+        }
         return (s.About.Month is not { } month || Own(month,t=>MonthsIn(t).Distinct().Cast<object>().ToArray())) &&
             (s.About.Weekday is not { } day || Own(day,t=>WeekdaysIn(t).Distinct().Cast<object>().ToArray())) &&
             (s.About.Text is not { } text || Own(text,t=>s.About.Others!.Where(o=>Mentions(t,o)).ToArray<object>()));
     }
+    static readonly Regex Period=new(@"\b(?:from|between)\s+(?:the\s+)?(?:"+Month+@"\s+)?\d{1,2}(?:st|nd|rd|th)?(?:\s+"+Month+@")?(?:,?\s+20\d\d)?\s*(?:to|and|until|through|–|-)\s*(?:the\s+)?"+Date+@"|\b(?:from|since|until|till|up to)\s+(?:the\s+)?"+Date+@"|\b\d{1,2}(?:\s+"+Month+@")?\s*(?:to|–|-)\s*"+Date,Loose);
+    const string Date=@"(?:\d{1,2}(?:st|nd|rd|th)?\s+(?:"+Month+@")|(?:"+Month+@")\s+\d{1,2}(?:st|nd|rd|th)?\b)(?:,?\s+20\d\d)?";
     // The device, month or other name in the same part of the sentence as a number, if every part with a number has exactly one.
     // "Pump-01 and Pump-02 averaged 44 and 47.5" cannot be split.
     static T? Near<T>(string sentence,Quote q,Func<string,T[]> said) where T:class
@@ -365,6 +426,61 @@ sealed class AnswerCheck
         return said(parts.Last(p=>p.At<=q.At).Text) is [var one] ? one : null;
     }
     static readonly Regex Parts=new(@"(?=[,;]\s|(?<=\))\sto\s|:\s(?!\s*\d)|\s(?:and|while|but|whereas|compared|against|versus|than|followed)\s)",Loose);
+    // The sentence without its other statements about a limit. "It pumped 900 litres and was above 55 °C for 5 hours" does not say that the
+    // litres were counted above 55 °C, but "In the 5 hours above 55 °C it pumped 900 litres" does.
+    static string Around(string sentence,Quote q)
+    {
+        int at=0;
+        var kept="";
+        foreach(var part in Parts.Split(sentence))
+        {
+            bool own=q.At>=at && q.At<at+part.Length;
+            // In "over 900 litres" the word belongs to the number.
+            // In "900 litres with 5 hours above 55 °C" the hours are another statement as well.
+            if(own) kept+=Regex.Replace(part[..(q.At-at)],@"\b(?:over|above|under|below)\s+$"," ",Loose)+Regex.Replace(part[(q.At-at)..],@"\b(?:with|plus|in|over)\s+(?:(?:about|around|roughly)\s+)?"+Length+".*$"," ",Loose|RegexOptions.Singleline);
+            else if(!Regex.IsMatch(part,Length,Loose) || !Regex.IsMatch(part,@"\b(?:above|over|below|under|exceed\w*|(?:hotter|warmer|higher|more|cooler|colder|lower|less) than|or (?:more|hotter|warmer|higher|less|cooler|colder|lower)|running|stopped)\b",Loose) ||
+                Regex.IsMatch(part,@"^\W*(?:(?:and|but)\s+)?(?:(?:when|while|whenever|if|with)\b|(?:in|during|for|over)\s+(?:(?:the|those|these|its|all|about|roughly)\s+)*"+Length+")",Loose)) kept+=part;
+            at+=part.Length;
+        }
+        return kept;
+    }
+    // Whether the sentence says which readings the number covers.
+    static bool Named(Scope s,string sentence,Quote q)
+    {
+        var text=Around(sentence,q);
+        bool Limit(string part)=>s.Limits!.Any(l=>l.Value==0 && Regex.IsMatch(part,@"\bzero\b",Loose) || Regex.IsMatch(Regex.Replace(part,@"(?<=\d)[ ,\u00a0\u202f](?=\d{3}(?!\d))",""),@"(?<![\d.,])"+Regex.Escape(Math.Abs(l.Value).ToString(CultureInfo.InvariantCulture))+@"(?![\d]|[.,]\d)"));
+        if(s.Limits is {Length:>0})
+            return Beyond.IsMatch(text) || Limit(text) && Regex.IsMatch(text,@"\b(?:above|over|below|under|exceed\w*|beyond|past|between|(?:hotter|warmer|higher|more|greater|cooler|colder|lower|less|fewer) than|at least|at most|up to|or (?:more|hotter|warmer|higher|above|less|cooler|colder|lower|below)|within|reach\w*)\b|[<>≥≤]",Loose) ||
+                // "In that time" needs the limit somewhere in the sentence.
+                Regex.IsMatch(text,@"\b(?:(?:in|during) (?:that|those|these) (?:time|hours?)|during which|in which)\b",Loose) && Limit(sentence);
+        return Sometimes.IsMatch(text) || s.Running && Working.IsMatch(text);
+    }
+    // 1 if the sentence clearly calls this number the highest, -1 for the lowest: "the highest value was 61 °C" or "the hottest day was 9 January, at 61 °C".
+    // "On the hottest day it pumped 900 litres" says nothing about the litres.
+    static readonly Regex Called=new(@"\b(?:(?<high>highest|hottest|warmest|maximum|peak|largest|greatest|biggest|busiest)|(?<low>lowest|coolest|coldest|minimum|smallest|quietest)|(?<high>peaked)(?=\s+(?:at|around|about|near)\b))\b(?:\s+(?!and\b|or\b|among\b)[\p{L}/-]+){0,5}?\s*(?:\b(?:was|is|of|at|around|about|near|reached)\b|:(?=\s*(?:about\s+)?$))(?:\s+(?!(?:when|while|than|it|second|not|with|and|but|over|above|below|under|difference|outside)\b)\p{L}+){0,4}\s*[,(]?\s*(?:at|with)?\s*(?:(?:about|around|roughly|nearly|almost|just)\s+)?$",Loose);
+    static readonly Regex OneKind=new(@"\b(?:\w+est (?<kind>pump|motor)|(?:of|among|between) (?:the |both |all )*(?:\w+ )?(?<kind>pump|motor)s)\b(?!-)",Loose);
+    static int Extreme(string rest,Quote q)=>OneKind.IsMatch(rest) || Regex.IsMatch(rest,@"\b(?:second|third|next|among|one of)\b",Loose) || Called.Match(rest[..q.At]) is not {Success:true} m ? 0 : m.Groups["high"].Success ? 1 : -1;
+    // "From January to July it rose from 52.5 to 38.2 °C" has both values, but the wrong way round.
+    void Turned(string sentence,string rest,List<Quote> quotes,List<string> problems)
+    {
+        for(int i=1;i<quotes.Count;i++)
+        {
+            var (one,two)=(quotes[i-1],quotes[i]);
+            if(!Regex.IsMatch(rest[one.End..two.At],@"^\s*to\s+(?:(?:about|around|roughly|nearly|almost)\s+)?$",Loose) || !Regex.IsMatch(rest[..one.At],@"\bfrom\s+(?:(?:about|around|roughly|nearly|almost)\s+)?$",Loose)) continue;
+            bool up=Rose.IsMatch(rest[..one.At]),down=Fell.IsMatch(rest[..one.At]);
+            if(up!=down && !one.Signed && !two.Signed && one.Number!=two.Number && up!=two.Number>one.Number) { problems.Add($"from {one.Text} to {two.Text}, because that is the other direction");continue; }
+            // From the earlier to the later date. The sentence can name them in any order. December and January can be of either year.
+            ReadDates(sentence,out var dates);
+            var days=dates.Where(d=>d.Month is not null && d.Day is not null).Select(d=>(d.Month!.Value,d.Day!.Value)).Distinct().Order().ToArray();
+            var months=AllMonths(sentence).Distinct().Order().ToArray();
+            if(AllMonths(sentence).Distinct().ToArray() is var said && said.Contains(12) && said.Contains(1)) continue;
+            Func<Label,int> of=days.Length==2 ? l=>l.Day is { } d ? Array.IndexOf(days,d) : -1 : months.Length==2 ? l=>l.Month is { } m && l.Day is null ? Array.IndexOf(months,m) : -1 : _=>-1;
+            bool Has(int place,Quote q)=>values.Any(v=>v.Scope is { } s && of(s.About)==place && (q.Unit is null || v.Unit is null || v.Unit==q.Unit) && Rounded(q.Signed ? -q.Number : q.Number,q.Decimals,v.Number));
+            if(Has(0,two) && Has(1,one) && !(Has(0,one) && Has(1,two))) problems.Add($"from {one.Text} to {two.Text}, because it is the other way round");
+        }
+    }
+    // A share needs "of the time", because 70% can also be the limit.
+    const string Length=@"\d[\d.,]*\s*(?:(?:hours?|hrs?|h|minutes?|days?|weeks?|times)(?!\w)|(?:%|percent)\s+of\s+(?:the\s+|its\s+)?(?:time|hours|day|week|month|year|period|readings))";
     static bool Mentions(string text,string name)=>Regex.IsMatch(text,@"(?<!\w)"+Regex.Escape(name)+(char.IsDigit(name[^1]) ? @"(?!\d)" : @"s?\b"),Loose);
     static readonly Regex Up=new(@"\b(?:warm|hott|high|bus|great|fast|long)i?er\b|\bmore\b",Loose|RegexOptions.RightToLeft),Down=new(@"\b(?:cool|cold|low|slow|short|small)er\b|\bless\b|\bfewer\b",Loose|RegexOptions.RightToLeft);
     static readonly Regex Top=new(@"\b(?:was|is|were|had|has|ran) the (?<word>\w+est|most|least)\b|\b(?<word>\w+est) (?:month|day|weekday|device|pump|motor|machine|one)\b",Loose);
@@ -391,7 +507,9 @@ sealed class AnswerCheck
             else if(said.Length==1 && Top.Match(part) is {Success:true} top && !Regex.IsMatch(part,@"\b(?:second|third|fourth|next|one of|among|after)\b",Loose))
             {
                 bool? high=Regex.IsMatch(top.Groups["word"].Value,"^(?:warm|hot|high|bus|most|great|fast|long|large|big)",Loose) ? true : Regex.IsMatch(top.Groups["word"].Value,"^(?:cool|cold|low|least|slow|short|small)",Loose) ? false : null;
-                var known=ranked.Where(r=>r.ContainsKey(said[0])).ToArray();
+                // "The hottest pump" is compared with pumps only.
+                var kind=OneKind.Match(sentence) is {Success:true} only ? only.Groups["kind"].Value+"-" : "";
+                var known=ranked.Select(r=>r.Where(x=>x.Key.StartsWith(kind,StringComparison.OrdinalIgnoreCase)).ToDictionary(x=>x.Key,x=>x.Value,StringComparer.OrdinalIgnoreCase)).Where(r=>r.ContainsKey(said[0])).ToArray();
                 if(high is { } most && known.Length>0 && !known.Any(r=>r[said[0]]==(most ? r.Values.Max() : r.Values.Min()))) problems.Add($"{said[0]} as the {top.Groups["word"].Value}, because the result shows {known[0].MaxBy(r=>most ? r.Value : -r.Value).Key}");
             }
         }
@@ -400,13 +518,14 @@ sealed class AnswerCheck
     static readonly Regex WeekdayWord=new(@"\b(mon|tues|wednes|thurs|fri|satur|sun)days?\b",Loose);
     // "Between January and December 2026" states a period.
     static readonly Regex Span=new(@"\b(?:between|from)\s+(?:\d{1,2}\s+)?"+MonthWord+@"(?:\s+\d{4})?\s+(?:and|to|until|through)\s+(?:\d{1,2}\s+)?"+MonthWord,Loose);
-    static IEnumerable<int> MonthsIn(string text)=>MonthWord.Matches(Span.Replace(text," ")).Select(m=>"janfebmaraprmayjunjulaugsepoctnovdec".IndexOf(m.Value[..3].ToLowerInvariant(),StringComparison.Ordinal)/3+1);
+    static IEnumerable<int> MonthsIn(string text)=>AllMonths(Span.Replace(text," "));
+    static IEnumerable<int> AllMonths(string text)=>MonthWord.Matches(text).Select(m=>"janfebmaraprmayjunjulaugsepoctnovdec".IndexOf(m.Value[..3].ToLowerInvariant(),StringComparison.Ordinal)/3+1);
     static IEnumerable<int> WeekdaysIn(string text)=>WeekdayWord.Matches(text).Select(m=>Array.IndexOf(Week,m.Value[..3].ToLowerInvariant()));
     static readonly string[] Week=["sun","mon","tue","wed","thu","fri","sat"];
     static string? FieldUnit(string field,string? unit)=>
         Regex.IsMatch(field,"(samples|slots|count|correlation|rSquared|^id|page|buckets|incidents)$",Loose) ? "" :
         Regex.IsMatch(field,"percent$|^load",Loose) ? "%" :
-        field=="pollIntervalSeconds" ? "second" : field=="slotMinutes" ? "minute" : unit;
+        field=="pollIntervalSeconds" ? "second" : field=="slotMinutes" ? "minute" : field=="hours" ? "hour" : unit;
 
     static string? Unit(string? text)
     {
@@ -493,10 +612,23 @@ sealed class AnswerCheck
                 if(now && measured==(state is "off" or "down" or "stopped" ? "equipment stopped" : state is "on" or "started" ? "equipment running" : null) && measured is not null) continue;
                 if(!now && evidence.Any(e=>e.Name=="search_incidents") && Past.IsMatch(sentence)) continue;
                 // "While Pump-02 was stopped" describes a calculation about that time.
+                if(!now && reviewed && state is "off" or "stopped" && halted.Any(d=>d.Equals(m.Groups["device"].Value,StringComparison.OrdinalIgnoreCase))) continue;
                 if(!now && standing && state is "on" or "off" or "down" or "stopped" && !now) continue;
                 problems.Add($"\"{m.Value}\"");
             }
-        foreach(var sentence in Regex.Split(text,@"(?<=[.!?])\s+(?!\[D\d)|\n+")) CheckSentence(sentence,cited,problems);
+        string? topic=null;
+        var before="";
+        foreach(var sentence in Regex.Split(text,@"(?<=[.!?])\s+(?!\[D\d)|\n+"))
+        {
+            CheckSentence(sentence,cited,problems,Regex.IsMatch(sentence,@"\bits?\b",Loose) ? topic : null,before);
+            before=sentence;
+            // "Pump-02 pumped more. Its flow was 62.9 L/min, compared with 62.4 L/min for Pump-01."
+            if(devices.Where(d=>Regex.Split(sentence,@"\b(?:than|compared)\b",Loose)[0].Contains(d,StringComparison.OrdinalIgnoreCase)).ToArray() is {Length:>0} now) topic=now.Length==1 ? now[0] : null;
+        }
+        CheckReview(text,problems);
+        foreach(var s in Causes(Unclaimed(text)).Where(s=>!Noted(s)))
+            if(unrelated.Any(p=>Says(s,p.One) && Says(s,p.Other)) && !Regex.IsMatch(s,@"\b(?:both|same time|weather|outdoors?|its own|their own)\b",Loose)) problems.Add("an effect of one device on the other. The result says that they only share working hours and weather");
+        if(!drawn && Pictured.Match(text) is {Success:true} picture) problems.Add($"\"{picture.Value}\", because no chart was drawn");
         foreach(var m in ToolName.Matches(text).Cast<Match>().Where(m=>!asks.Contains(m.Value,StringComparison.OrdinalIgnoreCase))) problems.Add($"the technical name {m.Value}");
         // "Correlation does not prove cause" and "not explained by load" claim no cause.
         var claims=Unclaimed(text);
@@ -504,17 +636,20 @@ sealed class AnswerCheck
         if(!lasting && evidence.Any(e=>e.Name is "compare_devices" or "compare_periods" or "get_metric_summary" or "calculate") && !evidence.Any(e=>e.Name is "get_trend" or "get_metric_history" or "search_incidents" or "search_documents" || e.Name!="list_devices" && e.Result.Contains("\"Running\"")) &&
             Regex.Split(text,@"(?<=[.!?;])\s+|\n+").Any(s=>Often.IsMatch(s) && Level.IsMatch(s) && !Unknown.IsMatch(s) && !Advice.IsMatch(s))) problems.Add("how often or how long something was high, which these results do not show. Say that they only show the average, lowest and highest value");
         // Models know typical limits by heart, and those are not the limits of this equipment.
-        if(passages.Count==0 && Regex.Split(text,@"(?<=[.!?;])\s+|\n+").Any(s=>Range.IsMatch(s) && !Unknown.IsMatch(s) && !NotCovered.IsMatch(s) && !NoRange.IsMatch(s) &&
+        // A review compares with what is usual for the device itself, which is no limit from a manual.
+        var limited=reviewed ? Regex.Replace(text,@"\b(?:above|below|than)\s+(?:is\s+)?(?:normal|usual)\b|\b(?:normal|usual|typical)\s+(?:\w+\s+)?(?:ranges?|band)\b","",Loose) : text;
+        if(passages.Count==0 && Regex.Split(limited,@"(?<=[.!?;])\s+|\n+").Any(s=>Range.IsMatch(s) && !Unknown.IsMatch(s) && !NotCovered.IsMatch(s) && !NoRange.IsMatch(s) &&
             !(evidence.Any(e=>e.Name=="search_incidents") && (Past.IsMatch(s) || evidence.All(e=>e.Name is "search_incidents" or "list_devices")))))
             problems.Add("a normal range or limit, because no manual was read. Leave out every statement that a value is normal, too high or too low");
-        if(evidence.Any(e=>e.Name is "correlate_metrics" or "compare_periods" or "compare_devices" or "calculate") && Causes(claims).Any(s=>!Likely.IsMatch(s) && !Regex.IsMatch(s,@"^\W*(?:I would|I['’]d)\s+(?:first\s+)?(?:check|look|watch|ask)\b[^.]*\bbecause\s+(?:its|the|that)\s+(?:readings?|values?)\b",Loose))) problems.Add("a cause stated as certain. Say probably or may in that sentence");
+        if(evidence.Any(Compares) && Causes(claims).Any(s=>!Noted(s) && !Likely.IsMatch(s) && !Regex.IsMatch(s,@"^\W*(?:I would|I['’]d)\s+(?:first\s+)?(?:check|look|watch|ask)\b[^.]*\bbecause\s+(?:its|the|that)\s+(?:readings?|values?)\b",Loose))) problems.Add("a cause stated as certain. Say probably or may in that sentence");
         return problems.Distinct().ToArray();
     }
 
+    static bool Compares(ToolEvidence e)=>e.Name is "correlate_metrics" or "compare_periods" or "compare_devices" or "calculate" or "review_period";
     static string Unclaimed(string text)=>Regex.Replace(text,@"(?:\bnot|n't|\bnever|\bno)\s[^.;,\n]{0,30}?\b(?:caus|expla|driv|affect|influenc)\w*|\bunexplained\b","",Loose);
     static IEnumerable<string> Causes(string text)=>Regex.Split(text,@"(?<=[.!?;])\s+|\n+").Where(s=>Causal.IsMatch(s));
     // Whether a comparison got a likely reason, which needs a note that it is not proven.
-    public bool Reason(string answer)=>evidence.Any(e=>e.Name is "correlate_metrics" or "compare_periods" or "compare_devices" or "calculate") && Causes(Unclaimed(Normalize(answer))).Any(s=>Likely.IsMatch(s) && !Advice.IsMatch(s));
+    public bool Reason(string answer)=>evidence.Any(Compares) && Causes(Unclaimed(Normalize(answer))).Any(s=>!Noted(s) && Likely.IsMatch(s) && !Advice.IsMatch(s));
     // Correct answers that a non-technical reader would not follow. A word from the question or the documents is fine.
     public string[] Jargon(string answer)=>evidence.Any(e=>e.Name=="search_documents") ? [] :
         HardWords.Where(w=>Regex.IsMatch(Normalize(answer),w.Pattern,Loose|RegexOptions.Multiline) && !Regex.IsMatch(asks,w.Pattern,Loose)).Select(w=>w.Hint).ToArray();
@@ -552,6 +687,8 @@ sealed class AnswerCheck
             // Readings of the Running metric, incidents and documents may describe a state as well.
             if(evidence.All(e=>e.Name=="list_devices" || e.Name is not ("search_incidents" or "search_documents") && !e.Result.Contains("\"Running\"")))
                 foreach(var m in Regex.Matches(text,@"(?<![\w-])(\p{L}+-\d+|both \p{L}+)\s+(?:is|are|was|were|has|have)\s+(?:currently\s+|now\s+|not\s+)*(?:running|stopped|offline|reporting)(?=\s*(?:[.,;!?\n]|$|(?:and|but|now|currently)\b))",Loose).Cast<Match>())
+                    // A review knows when a device was stopped or silent in its period, but not how it is now.
+                    if(!reviewed || Regex.IsMatch(m.Value,@"\s(?:is|are|has|have|now|currently)\s",Loose))
                     problems.Add($"the state of {m.Groups[1].Value}, which was not checked");
             return;
         }
@@ -583,7 +720,7 @@ sealed class AnswerCheck
 
     static string Kind(string device)=>device.Split('-')[0].ToLowerInvariant();
 
-    void CheckSentence(string sentence,HashSet<string> cited,List<string> problems)
+    void CheckSentence(string sentence,HashSet<string> cited,List<string> problems,string? it,string previous)
     {
         var refs=Refs(string.Concat(Citation.Matches(sentence).Select(m=>m.Value))).ToHashSet();
         sentence=Citation.Replace(sentence,m=>new string(' ',m.Length));
@@ -621,13 +758,16 @@ sealed class AnswerCheck
             rest=Blank(rest,m);
         }
         var quotes=ReadNumbers(rest);
-        var mentioned=devices.Where(d=>sentence.Contains(d,StringComparison.OrdinalIgnoreCase)).ToArray();
+        Turned(sentence,rest,quotes,problems);
+        var mentioned=devices.Where(d=>d==it || sentence.Contains(d,StringComparison.OrdinalIgnoreCase)).ToArray();
         var measured=quotes.Where(q=>Match(q,sentence,Clause(rest,q),mentioned).Any()).ToArray();
         foreach(var q in quotes)
         {
             // "Pump 1" and "0.6 °C per 1 °C" contain no reading.
             var before=rest[..q.At].TrimEnd();
             if(q.Number==1 && Regex.IsMatch(before,@"\b(?:per|each|every)$",Loose)) continue;
+            // "The three hottest months were" only announces a list.
+            if(q.Decimals==0 && q.Unit is null && q.Number is >1 and <=12 && Regex.IsMatch(rest[q.End..],@"^\s+\p{L}+est\b",Loose)) continue;
             if(Regex.Match(before,@"\p{L}+$") is {Success:true} word && q.Decimals==0 && q.Unit is null && devices.Any(d=>TelemetryQueries.Key(d)==TelemetryQueries.Key(word.Value+q.Text))) continue;
             if(q.Decimals==0 && q.Unit is null && q.Number is >=1900 and <2100 && moments.Any(m=>m.Year==(int)q.Number)) continue;
             var found=Match(q,sentence,Clause(rest,q),mentioned).ToArray();
@@ -659,10 +799,21 @@ sealed class AnswerCheck
                 var owner=mentioned.Length==1 ? values.Where(v=>v.Device is not null && v.Device!=mentioned[0] && v.Ref is null && (q.Unit is null || v.Unit==q.Unit) && Rounded(q.Signed ? -q.Number : q.Number,q.Decimals,v.Number)).Select(v=>v.Device).Distinct().ToArray() : [];
                 problems.Add(owner.Length==1 ? $"{q.Text}, which belongs to {owner[0]}, so name {owner[0]} in that sentence" : q.Text);
             }
+            else if(found.All(v=>v.Field is "usual" or "usualThen") && !Regex.IsMatch(sentence,@"\b(?:usual\w*|normal\w*|typical\w*|expected|instead of|rather than|compared)\b",Loose)) problems.Add($"{q.Text}, which is the usual value and not the measured one. Say so");
+            // The afternoon of one pump against the whole day of the other would look like a fair comparison.
+            else if(found.All(v=>v.Field=="averageThen") && mentioned.Length>1 && !Regex.IsMatch(sentence,@"\bnot?\s+(?:move|change)",Loose)) problems.Add($"{q.Text} beside another device, because it is only the average of the hours in which {found[0].Device} stood out. Compare the devices with their averages of the whole period, or describe only one of them in that sentence");
+            else if(found.All(v=>v.Field=="averageThen") && !When.IsMatch(previous+" "+sentence)) problems.Add($"{q.Text} without its time, because it is only the average of the hours in which {found[0].Device} stood out. Name that time in the sentence");
+            // "4 °C higher than Pump-02" when it is 4 °C higher than in the week before.
+            else if(found.All(v=>v.Field.StartsWith("differenceFrom",StringComparison.Ordinal)) && (Regex.IsMatch(rest[q.End..],@"^[^,;]*?\bthan\b(?!\s+(?:its|usual|normal|the usual|the week|before|in the))",Loose) && Regex.IsMatch(sentence[Math.Min(q.End,sentence.Length)..],@"^[^,;]*?\bthan\s+(?:the\s+)?\p{L}+-\d",Loose) ||
+                !Regex.IsMatch(sentence+" "+previous,@"\b(?:usual\w*|normal\w*|typical\w*|expected|before|earlier|previous)\b",Loose))) problems.Add($"{q.Text}, because that is how far {found[0].Device} was from its own {(found[0].Field.EndsWith("Usual") ? "usual" : "week before")}, not from another device");
+            else if(found.All(v=>v.Field=="weekBefore") && !Regex.IsMatch(sentence,@"\b(?:before|earlier|previous|from|rose|up)\b",Loose)) problems.Add($"{q.Text}, which is from the week before. Say so");
+            else if(found.All(v=>v.Field=="atSameWorkload") && !Regex.IsMatch(previous+" "+sentence,@"\b(?:work)?load\b|\bequally\b|\bas hard\b",Loose)) problems.Add($"{q.Text} without the words \"at the same workload\"");
             else if(found.All(v=>v.Scope?.On==false) && Runs.IsMatch(sentence) && !Stops.IsMatch(sentence)) problems.Add($"{q.Text}, because that is about the time when the equipment was stopped, not running");
             else if(found.All(v=>v.Scope?.On==true) && Stops.IsMatch(sentence) && !Runs.IsMatch(sentence)) problems.Add($"{q.Text}, because that is about the time when the equipment was running, not stopped");
-            else if(found.All(v=>v.Scope?.Selected==true) && !Conditional.IsMatch(sentence) && !found.Any(v=>v.Scope!.About.Text is { } own && Mentions(sentence,own) || v.Scope!.Months is {Length:>0} of && MonthsIn(sentence).Intersect(of).Any() ||
+            else if(found.All(v=>v.Scope?.Selected==true) && !found.Any(v=>Named(v.Scope!,sentence,q)) && !found.Any(v=>v.Scope!.About.Text is { } own && Mentions(sentence,own) || v.Scope!.Months is {Length:>0} of && MonthsIn(sentence).Intersect(of).Any() ||
                 v.Scope!.Dated && (dates.Any(d=>d.Day is not null) || Regex.IsMatch(sentence,@"\b(?:summer|winter|spring|autumn)\b",Loose)))) problems.Add($"{q.Text} without its condition, because it only covers the readings that fit the condition. Name the condition in that sentence");
+            else if(found.All(v=>v.Scope is { } s && compared.Contains(s)) && Extreme(rest,q) is not 0 and var end && !found.Any(v=>Regex.IsMatch(sentence,@"(?:\b(?:its|their)|['’]s)\s+(?:\p{L}+\s+)?(?:\p{L}+est|maximum|minimum|peak)\b",Loose) && ends.Any(o=>o.End==end && o.Scope.Device==v.Scope!.Device) ? ends.Any(o=>o.End==end && ReferenceEquals(o.Scope,v.Scope)) : (end>0 ? highest : lowest).Contains(v.Scope!)))
+                problems.Add($"{q.Text} as the {(end>0 ? "highest" : "lowest")} value, because the result has a {(end>0 ? "higher" : "lower")} one");
             // A person's old note is not a measurement. It may only be quoted as a past report.
             else if(found.All(v=>v.Field=="incident"))
             {

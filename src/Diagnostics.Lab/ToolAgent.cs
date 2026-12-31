@@ -14,7 +14,7 @@ record AgentReply(string Answer,ToolEvidence[] Tools,JsonObject[] Messages);
 sealed class ToolAgent(ChatModel model,string serverPath,string database,ILogger<ToolAgent> log,int timeoutSeconds=120,string? incidents=null)
 {
     static readonly string[] Required=["list_devices","get_device_status","get_latest_readings","get_metric_history","get_metric_summary","compare_devices",
-        "compare_periods","get_trend","correlate_metrics","search_incidents","calculate"];
+        "compare_periods","get_trend","correlate_metrics","search_incidents","calculate","review_period"];
     const string Documents="search_documents";
     const int EvidenceLimit=8000,DocumentLimit=4500;
     const string Instructions="""
@@ -25,13 +25,15 @@ sealed class ToolAgent(ChatModel model,string serverPath,string database,ILogger
         Choose tools:
         - Reporting or running/stopped: get_device_status. These are different states. Current value: get_latest_readings.
         - Average, lowest or highest in one window: get_metric_summary. Several devices in the same period, however long: compare_devices, never compare_periods.
+        - What happened, whether anything was unusual or wrong, how a device was doing, or how two devices did next to each other on a day or in a longer period, also at the same workload: review_period with the devices the user names. It checks every measurement, so start with it. For a closer look at something it found, use calculate afterwards.
         - One device in two periods, such as January and now: compare_periods. Leave out the second period for the last hour. If the user asks about weather or another cause, set influenceDevice and influenceMetric in that same call. Weather is Weather-01 OutdoorTemperature.
         - Development over time, such as a rise or fall: get_trend. How two metrics move together: correlate_metrics.
         - Any other number, such as a total, ranking, median, count, share, hours above or below a value, or a value per month, weekday or hour: calculate, with your own query. Use it whenever the other tools do not give the number directly.
+        - A chart, a graph, or anything the user wants to see over time or side by side: calculate with chart set to line, bar or scatter. The application draws it below your answer. Say in one to three sentences what it shows, with the highest and lowest value, and list no other values.
         - Earlier problems and their confirmed causes: search_incidents, without a device unless the user names one. Report every match instead of asking which one.
-        Origins: mqtt is live, retained for 90 days. history is a generated past year with 15-minute snapshots, for older periods such as January. Use seed only if asked. Never swap one for another silently.
-        Pass minutes=N for the last N minutes. For calendar dates pass ISO times with the user's timezone offset. The end is exclusive.
-        For a follow-up keep the device, metric, origin and window unless the user changes them.
+        Leave origin out. The dates decide between live readings (mqtt) and a generated past year with 15-minute snapshots (history). Set it only if the user asks for one of them, and seed only if asked.
+        Pass minutes=N for the last N minutes. For calendar dates pass ISO times with the user's timezone offset. The end is exclusive, so 10 to 15 July ends at 16 July 00:00.
+        For a follow-up keep the device, metric and period unless the user changes them.
         If a tool returns an error, correct the arguments or call list_devices, then try again. If the named device does not exist, say so. Never use another one instead. If no device measures what the user asks for, such as humidity, call list_devices and say that it is not measured.
 
         How to answer:
@@ -42,6 +44,8 @@ sealed class ToolAgent(ChatModel model,string serverPath,string database,ILogger
         - If a result has alreadyShown, the user has just read that sentence. Do not repeat it. Start with what it means.
         - Copy numbers from the results with units, rounded to 1 decimal, or 2 below 10. Never work out a number yourself, not even a difference or a share. If it is not in a result, let calculate work it out. Take every higher or lower from the summary in the result.
         - Say "in the last hour" or "in January 2026" instead of start and end times. Write other times like 3:15 PM on 24 December.
+        - After review_period say first what stood out and when, or that nothing unusual was found. With two devices name both, say what differed and which one was further from its own usual. Two devices behave the same way if both changed alike, even if their values differ. Give the cause from the reviewNote, which a person confirmed, or from a manual. If there is none, say that the cause is not known and what to check. Use at most four figures. averageThen is only for the hours of that finding.
+        - Two devices can move together only because both are busy at the same times. Never say that one affects the other.
         - Say "probably" or "may" when you give a reason. Mention another possible reason if there is one.
         - If the lowest and highest temperature, flow, pressure or vibration are exactly equal over a long period, the sensor may be stuck. Say so.
         - Never say from memory that a value is normal, too high or too low, or give a limit. If the user asks about normal, good or bad values, always call search_documents for the limits as well.
@@ -49,7 +53,11 @@ sealed class ToolAgent(ChatModel model,string serverPath,string database,ILogger
         - An average, lowest and highest value do not show how often or how long something was high. Use calculate for that.
         - The application adds a line that names made-up practice data. Never call that data live.
         """;
-    static readonly Regex AsksLimits=new(@"\b(?:ab)?normal(?:ly)?\b|\bsafe(?:ly)?\b|\blimits?\b|\btoo (?:hot|warm|cold|cool|high|low|fast|slow)\b",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+    static readonly Regex AsksChart=new(@"^(?!.*\b(?:manuals?|documents?|handbooks?)\b)(?:.*(?:\b(?:see|get|have|show|draw|make|create|give|display|plot|put|build|generate|turn|want|like|need)\b[^.?!]{0,60}\b(?:a|an|another|some|new|bar|line|scatter)\s+(?:\p{L}+\s+){0,2}(?:charts?|graphs?|plots?)\b|(?<!\b(?:the|this|that|your|last)\s+(?:\p{L}+\s+)?)\b(?:charts?|graphs?|plots?)\s+(?:of|for|showing|comparing|please)\b|\b(?:as|in|into|with) an? (?:\p{L}+\s+)?(?:chart|graph|plot)\b)|\W*(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:(?:bar|line|scatter)\s+)?(?:chart|graph|plot|visuali[sz]e)\b)",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+    const string Limits=@"\bsafe(?:ly)?\b|\blimits?\b|\btoo (?:hot|warm|cold|cool|high|low|fast|slow)\b";
+    // A review already says what is normal for a device.
+    static readonly Regex AsksLimits=new(@"\b(?:ab)?normal(?:ly)?\b|"+Limits,RegexOptions.IgnoreCase|RegexOptions.CultureInvariant),AsksOnlyLimits=new(Limits,RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+    static readonly Regex Figures=new(@"\b(?:correlat\w*|slope|r²|r\^2|r-?squared)(?!\w)",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
     const string DocumentInstructions="""
 
         - Equipment limits, procedures, manuals, how this application works, or support for a hypothesis: search_documents with 1 to 3 short queries. After each statement from a passage cite its ref, such as [D1]. The application turns it into a readable source. If no passage answers, say the documents do not cover it. Use SYSTEM only when they do not.
@@ -107,15 +115,24 @@ sealed class ToolAgent(ChatModel model,string serverPath,string database,ILogger
         // The answer before an extra look into the manuals. It is used if that look fails.
         string? ready=null;
         var callIds=new HashSet<string>();
+        bool again=false;
         for(int round=0;round<8;round++)
         {
             JsonElement message;
             try { message=await Complete(messages,evidence.Count==0 ? 512 : 1000,schemas,ct); }
+            // Now and then a small model sends nothing, or runs out of room.
+            catch(InvalidDataException) when(!again && !evidence.Any(x=>!x.Error)) { again=true;messages.Add(new() {["role"]="user",["content"]="Your last reply could not be read. Call one tool, or answer my question briefly."});continue; }
             catch(Exception e) when(Usable(e) || ready is not null && Failed(e)) { return ready is not null ? await Written(ready) : Results(e); }
             if(!message.TryGetProperty("tool_calls",out var requested) || requested.GetArrayLength()==0)
             {
                 var content=message.TryGetProperty("content",out var text) ? text.GetString()?.Trim() : null;
-                if(string.IsNullOrEmpty(content)) throw new InvalidDataException("Model returned no answer.");
+                if(string.IsNullOrEmpty(content) && !again)
+                {
+                    again=true;
+                    messages.Add(new() {["role"]="user",["content"]="Your last reply was empty. Call one tool, or answer my question."});
+                    continue;
+                }
+                if(string.IsNullOrEmpty(content)) return ready is not null ? await Written(ready) : evidence.Any(e=>!e.Error) ? Results() : throw new InvalidDataException("Model returned no answer.");
                 if(evidence.Count==0 && ControlRequest.IsMatch(question)) return Done(Label("CONTROL")!,Label("CONTROL")!);
                 // Now and then a model lists every label before its answer.
                 content=Regex.Replace(content,@"^(?:\s*(?:GREETING|IDENTITY|CAPABILITIES|CONTROL|CLARIFY|SYSTEM)\s*\n){2,}(?=\s*\S)","").Trim();
@@ -159,12 +176,27 @@ sealed class ToolAgent(ChatModel model,string serverPath,string database,ILogger
                     return Done(none,none);
                 }
                 // Only a manual says what is normal. Without it models judge from memory.
-                if(ready is null && calls<6 && AsksLimits.IsMatch(question) && tools.Any(t=>t.Name==Documents) && !evidence.Concat(earlier).Any(e=>e.Name==Documents) &&
+                if(ready is null && calls<6 && (evidence.Any(e=>!e.Error && e.Name=="review_period") ? AsksOnlyLimits : AsksLimits).IsMatch(question) && tools.Any(t=>t.Name==Documents) && !evidence.Concat(earlier).Any(e=>e.Name==Documents) &&
                     evidence.Concat(earlier).Any(e=>!e.Error && e.Name is not ("search_incidents" or "list_devices")))
                 {
                     ready=content;
                     messages.Add(new() {["role"]="assistant",["content"]=content});
                     messages.Add(new() {["role"]="user",["content"]="Call search_documents for the normal range and limits of this equipment. Then answer my question again, compare the readings with those limits, and cite the passage."});
+                    continue;
+                }
+                // A total or an average hides that one device had more work.
+                if(ready is null && calls<6 && AnswerCheck.SameWorkload.IsMatch(question) && !evidence.Concat(earlier).Any(e=>!e.Error && e.Name is "review_period" or "compare_periods" or "correlate_metrics") && evidence.Any(e=>!e.Error))
+                {
+                    ready=content;
+                    messages.Add(new() {["role"]="assistant",["content"]=content});
+                    messages.Add(new() {["role"]="user",["content"]="I asked about the same workload, and this result does not take the workload into account. Call review_period with these devices and this period. Then answer my question from the values at the same workload."});
+                    continue;
+                }
+                if(ready is null && calls<6 && AsksChart.IsMatch(question) && !evidence.Any(ToolAnswer.Drawn) && evidence.Concat(earlier).Any(e=>!e.Error))
+                {
+                    ready=content;
+                    messages.Add(new() {["role"]="assistant",["content"]=content});
+                    messages.Add(new() {["role"]="user",["content"]="I asked for a chart and none was drawn. Call calculate with chart set to line, bar or scatter. Then say in one to three sentences what it shows."});
                     continue;
                 }
                 return await Written(content);
@@ -192,6 +224,7 @@ sealed class ToolAgent(ChatModel model,string serverPath,string database,ILogger
                     else if(arguments.ValueKind==JsonValueKind.Object && arguments.EnumerateObject().Any(p=>p.Name.Trim()==""))
                         arguments=JsonSerializer.SerializeToElement(arguments.EnumerateObject().Where(p=>p.Name.Trim()!="").ToDictionary(p=>p.Name,p=>p.Value));
                     Validate(arguments,tool.JsonSchema);
+                    arguments=WholeDays(question,arguments);
                     var args=arguments.EnumerateObject().Where(p=>p.Value.ValueKind!=JsonValueKind.Null && !(p.Value.ValueKind==JsonValueKind.String && p.Value.GetString()=="")).ToDictionary(p=>p.Name,p=>(object?)p.Value.Clone());
                     var value=await tool.CallAsync(args,cancellationToken:ct);
                     result=string.Join("\n",value.Content.OfType<TextContentBlock>().Select(b=>b.Text));
@@ -202,12 +235,14 @@ sealed class ToolAgent(ChatModel model,string serverPath,string database,ILogger
                 }
                 catch(ArgumentException e) {result=JsonSerializer.Serialize(new {error="Invalid tool arguments. "+e.Message},ToolAnswer.Json);error=true;}
                 catch(JsonException) {result="{\"error\":\"Invalid tool arguments. Send one JSON object that follows the tool schema.\"}";error=true;}
-                bytes+=result.Length;
+                var read=error ? result : ToolAnswer.Shorter(result);
+                bytes+=read.Length;
                 if(bytes>EvidenceLimit)
                     return ready is not null ? await Written(ready) : Partial("That is more data than I can read at once. Please ask about one device or a shorter period.");
                 evidence.Add(new(name,arguments,result,watch.ElapsedMilliseconds,error));
                 log.LogInformation("Tool {Tool} completed in {Elapsed} ms; success={Success}",name,watch.ElapsedMilliseconds,!error);
-                messages.Add(new() {["role"]="tool",["tool_call_id"]=id,["content"]=error ? result : ToolAnswer.ForModel(result,ToolAnswer.Lead(evidence[^1],DateTime.UtcNow))});
+                if(error) log.LogDebug("Tool {Tool} refused {Arguments}: {Result}",name,arguments.GetRawText(),result);
+                messages.Add(new() {["role"]="tool",["tool_call_id"]=id,["content"]=error ? result : ToolAnswer.ForModel(read,ToolAnswer.Lead(evidence[^1],DateTime.UtcNow),Figures.IsMatch(question))});
             }
         }
         return ready is not null ? await Written(ready) : Partial("I could not finish a full answer. Please ask about one thing at a time.");
@@ -216,17 +251,17 @@ sealed class ToolAgent(ChatModel model,string serverPath,string database,ILogger
         async Task<AgentReply> Written(string content)
         {
             var all=earlier.Concat(evidence).ToArray();
-            var check=new AnswerCheck(question,inventory is null ? all : [..all,inventory],DateTime.UtcNow);
-            var problems=check.Problems(content);
+            var check=new AnswerCheck(question,inventory is null ? all : [..all,inventory],DateTime.UtcNow,earlier.Length);
+            var (problems,missing)=(check.Problems(content),check.Unfinished(content));
             // Style is asked for once. A correct answer in hard words is still better than none.
             // A question about an influence needs a likely reason, not only the numbers.
             // A comparison that is only repeated explains nothing.
             var outcome=ToolAnswer.Leads(evidence.ToArray(),DateTime.UtcNow);
-            string[] Style(string text)=>[..check.Jargon(text),..outcome.Length>0 && ToolAnswer.WithoutRepeats(text,outcome).Length==0 ? ["the user already sees the comparison, so explain what it means, the likely reason and what to check"] : Array.Empty<string>(),..!AnswerCheck.Likely.IsMatch(text) && evidence.Any(e=>!e.Error && e.Name=="compare_periods" && JsonNode.Parse(e.Result)?["influence"] is JsonObject) ?
+            string[] Style(string text)=>[..check.Jargon(text),..check.Crowded(text) ? ["keep only the two to four figures that matter most and explain the rest in words"] : Array.Empty<string>(),..outcome.Length>0 && ToolAnswer.WithoutRepeats(text,outcome).Length==0 ? ["the user already sees the comparison, so explain what it means, the likely reason and what to check"] : Array.Empty<string>(),..!AnswerCheck.Likely.IsMatch(text) && evidence.Any(e=>!e.Error && e.Name=="compare_periods" && JsonNode.Parse(e.Result)?["influence"] is JsonObject) ?
                 ["explain the likely reason with the word probably or may"] : Array.Empty<string>()];
             var style=Style(content);
             bool shortened=false;
-            if(problems.Length==0 && style.Length>0)
+            if(problems.Length==0 && missing.Length==0 && style.Length>0)
             {
                 messages.Add(new() {["role"]="assistant",["content"]=content});
                 messages.Add(new() {["role"]="user",["content"]="Write the answer again for someone who is not technical: "+string.Join("; ",style)+". Keep the values. Do not mention this request."});
@@ -235,18 +270,18 @@ sealed class ToolAgent(ChatModel model,string serverPath,string database,ILogger
                     var message=await Complete(messages,1000,null,ct);
                     var better=Unlabelled(message);
                     // The first answer was correct, so it stays unless the new one is too.
-                    if(better.Length>0 && Style(better).Length<style.Length && check.Problems(better).Length==0) content=better;
+                    if(better.Length>0 && Style(better).Length<style.Length && check.Problems(better).Length==0 && check.Unfinished(better).Length==0) content=better;
                 }
                 catch(Exception e) when(Usable(e)) {}
                 messages.RemoveRange(messages.Count-2,2);
             }
-            if(problems.Length>0)
+            if(problems.Length>0 || missing.Length>0)
             {
-                log.LogInformation("Answer needs correction: {Problems}",string.Join("; ",problems));
+                log.LogInformation("Answer needs correction: {Problems}",string.Join("; ",[..problems,..missing.Select(m=>"missing "+m)]));
                 log.LogDebug("Text to correct: {Text}",content);
                 messages.Add(new() {["role"]="assistant",["content"]=content});
-                messages.Add(new() {["role"]="user",["content"]="The tool results do not support: "+string.Join("; ",problems.Take(8))+
-                    ". Rewrite the whole answer in the same simple style. Copy values from the results, or leave out the whole sentence. "+(style.Length>0 ? "Also "+string.Join("; ",style)+". " : "")+"Do not mention this correction."});
+                messages.Add(new() {["role"]="user",["content"]=(problems.Length>0 ? "The tool results do not support: "+string.Join("; ",problems.Take(8))+". " : "")+(missing.Length>0 ? "Your answer leaves out "+string.Join(" and ",missing)+". Add it. " : "")+
+                    "Rewrite the whole answer in the same simple style. Copy values from the results, or leave out the whole sentence. "+(style.Length>0 ? "Also "+string.Join("; ",style)+". " : "")+"Do not mention this correction."});
                 try
                 {
                     // No tools here, which keeps the correction small.
@@ -255,7 +290,7 @@ sealed class ToolAgent(ChatModel model,string serverPath,string database,ILogger
                 }
                 catch(Exception e) when(Usable(e)) { content=""; }
                 messages.RemoveRange(messages.Count-2,2);
-                if(content.Length>0 && check.Problems(content) is {Length:>0} left)
+                if(content.Length>0 && (string[])[..check.Problems(content),..check.Unfinished(content)] is {Length:>0} left)
                 {
                     log.LogWarning("Corrected answer rejected: {Problems}",string.Join("; ",left));
                     log.LogDebug("Rejected text: {Text}",content);
@@ -265,10 +300,17 @@ sealed class ToolAgent(ChatModel model,string serverPath,string database,ILogger
                         Results();
             }
             content=AnswerCheck.Normalize(content);
+            // Asked once to say it in other words. Nobody in the audience knows a correlation, so what is left of it goes.
+            if(!Figures.IsMatch(question) && Figures.IsMatch(content))
+            {
+                content=Regex.Replace(content,@"[^.!?\n]*(?:\.\d[^.!?\n]*)*[.!?]?",m=>Figures.IsMatch(m.Value) ? "" : m.Value).Trim();
+                if(content.Length==0 || check.Problems(content).Length>0 || check.Unfinished(content).Length>0) { log.LogInformation("Nothing useful was left without the technical sentences");return Results(); }
+            }
             var cited=check.Cited(content);
             var shown=AnswerCheck.WithoutCitations(content);
             if(check.Reason(content)) shown+="\n\nThis is a likely explanation, not a proven one.";
             if(cited.Length>0) shown+="\n\n"+ToolAnswer.Sources(all,cited);
+            if(AsksChart.IsMatch(question) && !evidence.Any(ToolAnswer.Drawn)) shown+="\n\nI could not draw a chart for this.";
             if(shortened) shown+="\n\nI left out a part of this answer that I could not check, so it is not complete.";
             var practice=ToolAnswer.Practice([..evidence,..earlier.Where(e=>evidence.Count==0 || !e.Error && ToolAnswer.Quoted(content,e))],DateTime.UtcNow);
             if(practice.Length>0) shown+="\n\n"+practice;
@@ -288,7 +330,7 @@ sealed class ToolAgent(ChatModel model,string serverPath,string database,ILogger
             if(kept.Length<paragraphs.Length && (Regex.IsMatch(paragraphs[kept.Length],@"^(?:[-•*]|\d+[.)])\s") ||
                 Regex.Matches(paragraphs[kept.Length],@"\p{L}+-\d+").Any(d=>!kept.Any(p=>p.Contains(d.Value))))) return "";
             var rest=Regex.Replace(string.Join("\n\n",kept),@"\n\n(?=[-•*]\s)","\n");
-            return check.Problems(rest).Length==0 ? rest : "";
+            return check.Problems(rest).Length==0 && check.Unfinished(rest).Length==0 ? rest : "";
         }
         bool Usable(Exception e)=>evidence.Any(x=>!x.Error) && Failed(e);
         bool Failed(Exception e)=>e is HttpRequestException or InvalidDataException or GroqRequestException or JsonException ||
@@ -427,12 +469,25 @@ sealed class ToolAgent(ChatModel model,string serverPath,string database,ILogger
     {
         "GREETING" => "Hi! I'm the IoT assistant in Aarij's Diagnostics Lab. What would you like to check?",
         "IDENTITY" => "I'm the IoT assistant in Aarij's Diagnostics Lab.",
-        "CAPABILITIES" => "You can ask me about the pumps, the motor, the tank and the weather. For example: is everything running, how warm is Pump-01, how does this month compare with January, or what went wrong before. I explain what I find in simple words and suggest a likely reason. I can also check device status and look things up in the manuals. I can only read data, not control equipment.",
+        "CAPABILITIES" => "You can ask me about the pumps, the motor, the tank and the weather. For example: is everything running, how warm is Pump-01, how does this month compare with January, or what went wrong before. I explain what I find in simple words and suggest a likely reason. I can also check device status, draw charts and look things up in the manuals. I can only read data, not control equipment.",
         "CONTROL" => "I can't control equipment or change settings. I can only read data. I can check the device's current status or readings, so you can decide what to do.",
         "CLARIFY" => "Which device do you mean, and what would you like to know about it? For example: how warm was Pump-01 in December compared with November?",
         "SYSTEM" => "The devices here are simulated. A gateway reads them every few seconds and passes the readings on through a message service called MQTT. A database called TimescaleDB stores them. When you ask something, I look up the stored readings and explain them. A monitor also watches for problems and opens an incident for a person to check. A practice year of made-up readings lets you ask about older months. I cannot control equipment or change settings.",
         _ => null
     };
+
+    // "From 10 to 15 July" includes the 15th, but models end the period when that day starts.
+    static readonly Regex Days=new(@"\b(?<first>\d{1,2})(?:st|nd|rd|th)?(?:\s+(?<m1>\p{L}{3,9}))?\s*(?:to|until|till|through|-|–|and)\s*(?:the\s+)?(?<last>\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(?<m2>jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\p{L}*\b",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+    internal static JsonElement WholeDays(string question,JsonElement arguments)
+    {
+        var ends=Days.Matches(question).Select(m=>(Month:"janfebmaraprmayjunjulaugsepoctnovdec".IndexOf(m.Groups["m2"].Value.ToLowerInvariant(),StringComparison.Ordinal)/3+1,Day:int.Parse(m.Groups["last"].Value))).ToArray();
+        if(ends.Length==0 || arguments.ValueKind!=JsonValueKind.Object || JsonNode.Parse(arguments.GetRawText()) is not JsonObject copy) return arguments;
+        foreach(var (name,value) in copy.ToArray())
+            if(name.EndsWith("toUtc",StringComparison.OrdinalIgnoreCase) && $"{value}" is var text && Regex.Match(text,@"^(\d{4}-\d\d-\d\d)(?=$|T00:00(?::00(?:\.0+)?)?(?:Z|[+-]\d\d:\d\d)?$)") is {Success:true} date &&
+                DateTime.TryParse(date.Value,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out var end) && ends.Contains((end.Month,end.Day)))
+                copy[name]=end.AddDays(1).ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture)+text[10..];
+        return JsonSerializer.SerializeToElement(copy);
+    }
 
     static void Validate(JsonElement args,JsonElement schema)
     {

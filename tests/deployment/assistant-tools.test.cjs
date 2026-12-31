@@ -22,9 +22,9 @@ const technical=/[a-z]_[a-z]|\d{4}-\d\d-\d\dT|\bUTC\b|coverage|unavailable|rSqua
   const request=JSON.parse(body);requests.push(request);
   // A correction is sent without tools to keep it small.
   if(request.tools){
-   for(const name of ['list_devices','get_metric_summary','compare_periods','get_trend','correlate_metrics','search_incidents','calculate'])assert.ok(request.tools.some(t=>t.function.name===name),name);
+   for(const name of ['list_devices','get_metric_summary','compare_periods','get_trend','correlate_metrics','search_incidents','calculate','review_period'])assert.ok(request.tools.some(t=>t.function.name===name),name);
    assert.equal(request.parallel_tool_calls,false);
-  }else assert.match(request.messages.at(-1).content,/do not support|not technical/);
+  }else assert.match(request.messages.at(-1).content,/do not support|leaves out|not technical/);
   assert.match(request.messages[0].content,/Weather-01: OutdoorTemperature °C/);
   assert.ok(!body.includes(process.env.IOT_DATA_CONNECTION));
   let reply=responses.shift();
@@ -173,6 +173,28 @@ const technical=/[a-z]_[a-z]|\d{4}-\d\d-\d\dT|\bUTC\b|coverage|unavailable|rSqua
   responses=[tool('get_latest_readings',{device:'Pump-01',metric:'Temperature'}),...Array(2).fill(answer('Pump-01 is at 98765 °C.\nIt works normally.'))];
   const wrong=(await ask(await create(),'Is Pump-01 fine?')).data.answer;
   assert.ok(wrong.includes(fallback)&&!wrong.includes('It works normally'),wrong);
+  // A review of two devices. An answer about only one of them is corrected once, then the main result is shown.
+  const two=()=>tool('review_period',{fromUtc:new Date(Date.now()-3*864e5).toISOString(),devices:['Pump-01','Pump-02']});
+  const both=await create();responses=[two(),...Array(2).fill(answer('Pump-01 was looked at.'))];
+  const reviewed=(await ask(both,'How was Pump-01 doing compared to Pump-02 in the last three days?')).data.answer;
+  assert.ok(reviewed.includes(fallback)&&reviewed.includes('Pump-02')&&/- Average flow: [\d.]+ L\/min for Pump-01 and [\d.]+ L\/min for Pump-02/.test(reviewed),reviewed);
+  assert.doesNotMatch(reviewed,technical);
+  assert.match(requests.at(-1).messages.at(-1).content,/leaves out (?:what stood out for|how) Pump-02/);
+  const review=JSON.parse((await details(both)).evidence[0].tools[0].result);
+  assert.deepEqual(review.reviewed,['Pump-01','Pump-02']);assert.ok(!('error' in review)&&JSON.stringify(review).length<6000);
+  assert.match((await details(both)).evidence[0].how??reviewed,/Pump-02/);
+  // A total does not answer a question about equal workload, so the model is sent back once.
+  responses=[tool('calculate',{sql:'SELECT device, avg(flow) AS average_flow FROM readings GROUP BY 1',devices:['Pump-01','Pump-02'],metrics:['Flow'],fromUtc:new Date(Date.now()-3*864e5).toISOString(),toUtc:new Date().toISOString()}),answer('Both pumps moved water.'),p=>{assert.match(p.messages.at(-1).content,/same workload/);return two()},
+   answer('At the same workload Pump-01 and Pump-02 did about the same.')];
+  const equal=(await ask(await create(),'For the same workload, which pump moved more water, Pump-01 or Pump-02?')).data.answer;
+  assert.ok(equal.startsWith('At the same workload Pump-01 and Pump-02')&&responses.length===0,equal);
+  // Two devices that share only the working hours. The model reads words, not a correlation, and leftover technical sentences go.
+  responses=[tool('correlate_metrics',{device:'Pump-01',metric:'Temperature',influenceDevice:'Motor-01',influenceMetric:'Load',days:30,origin:'history'}),p=>{
+   const result=JSON.parse(p.messages.at(-1).content);assert.ok(result.betweenDevices&&!('correlation' in result)&&!('slope' in result),JSON.stringify(result));
+   return answer('Pump-01 and Motor-01 are often busy together. The correlation is strong.');
+  },answer('Pump-01 and Motor-01 are often busy together. Their correlation is strong.')];
+  const linked=(await ask(await create(),'Is Pump-01 warmer when Motor-01 works harder?')).data.answer;
+  assert.ok(linked.startsWith('Pump-01 and Motor-01 are often busy together.')&&!/correlation/.test(linked),linked);
   // A model failure after successful calls keeps the results.
   responses=[tool('get_latest_readings',{metric:'outdoor_temperature'}),'http-error'];
   assert.match((await ask(await create(),'Outdoor temperature now?')).data.answer,/main result:[^]*The outdoor temperature: -?[\d.]+ °C, measured at /);
@@ -216,10 +238,11 @@ const technical=/[a-z]_[a-z]|\d{4}-\d\d-\d\dT|\bUTC\b|coverage|unavailable|rSqua
   assert.equal((await ask(timed,'Concurrent answer')).status,409);
   assert.equal((await waiting).status,503);
   responses=['http-error'];assert.equal((await ask(timed,'Unavailable model')).status,503);
-  responses=[{role:'assistant',content:123}];assert.equal((await ask(timed,'Malformed model response')).status,503);
+  // One unreadable reply is asked for again, a second one ends the turn.
+  responses=Array(2).fill({role:'assistant',content:123});assert.equal((await ask(timed,'Malformed model response')).status,503);
   for(const envelope of [null,[],{choices:[[]]},{choices:[{finish_reason:123,message:answer('x')}]},
    {choices:[{message:{role:'assistant',tool_calls:[123]}}]}]){
-   responses=[{envelope}];assert.equal((await ask(timed,'Malformed envelope')).status,503);
+   responses=[{envelope},{envelope}];assert.equal((await ask(timed,'Malformed envelope')).status,503);
   }
   const duplicate=tool('get_device_status');
   responses=[{role:'assistant',tool_calls:[duplicate.tool_calls[0],duplicate.tool_calls[0]]}];
@@ -329,6 +352,36 @@ const technical=/[a-z]_[a-z]|\d{4}-\d\d-\d\dT|\bUTC\b|coverage|unavailable|rSqua
   const long=(await ask(hot,'How many hours was Pump-01 above 45 °C in January 2026?')).data.answer;
   assert.ok(measured>0&&long===`Pump-01 was above 45 °C for ${shown(measured)} hours in January 2026.\n\nThe readings used here are made-up practice data, not live readings.`,long);
   assert.match((await details(hot)).evidence[0].how,/^I let the database calculate this from the temperature of Pump-01 in January 2026/);
+  // A chart is drawn from all rows of the query, although the model reads only a few of them. The dates choose the source.
+  const year={fromUtc:'2026-01-01T00:00:00+05:00',toUtc:'2026-12-20T00:00:00+05:00'};
+  const drawing=(extra={})=>tool('calculate',{sql:"SELECT date_trunc('day',time) AS day, device, avg(vibration) AS average_vibration FROM readings GROUP BY 1,2 ORDER BY 1",devices:['Motor-01','Pump-02'],metrics:['Vibration'],...year,...extra});
+  let read;
+  responses=[drawing(),p=>{assert.match(p.messages.at(-1).content,/more than 60 rows/);return tool('get_metric_summary',{device:'Pump-02',metric:'Vibration',...year})},answer('Pump-02 vibrated all year.'),p=>{assert.match(p.messages.at(-1).content,/none was drawn/);return drawing({chart:'line'})},
+   p=>{read=p.messages.at(-1).content;return answer('The chart shows the vibration of both devices.')}];
+  const picture=await create();
+  const described=(await ask(picture,'Draw a graph of the vibration of Motor-01 and Pump-02 in 2026')).data.answer;
+  assert.ok(described.startsWith('The chart shows the vibration of both devices.')&&described.includes('made-up practice data'),described);
+  assert.ok(read.length<2500&&JSON.parse(read).window.origin==='history',read);
+  const [chart]=(await details(picture)).evidence[0].charts,rows=JSON.parse((await details(picture)).evidence[0].tools.at(-1).result).rows;
+  assert.equal(chart.title,'Average vibration per day');assert.equal(chart.yUnit,'mm/s');assert.deepEqual(chart.series.map(s=>s.name),['Motor-01','Pump-02']);
+  for(const s of chart.series)assert.deepEqual(s.values.filter(v=>v!==null),rows.filter(r=>r[1]===s.name).map(r=>r[2]));
+  assert.equal(chart.labels.length,chart.series[0].values.length);
+  // Talking about a chart is no request for a new one.
+  responses=[answer('The chart shows the vibration of both devices.')];
+  const about=(await ask(picture,'What does the chart tell me?')).data.answer;
+  assert.ok(responses.length===0&&about.startsWith('The chart shows')&&!about.includes('could not draw'),about);
+  // An empty reply gets one more try. A period keeps the times that the model wrote.
+  responses=[answer(''),tool('calculate',{sql:'SELECT avg(temperature) AS average_temperature FROM readings',devices:['Pump-01'],metrics:['Temperature'],fromUtc:'2026-07-01T10:00:00+05:00',toUtc:'2026-07-02T05:00:00+05:00'}),
+   p=>{const w=JSON.parse(p.messages.at(-1).content).window;assert.deepEqual([w.fromUtc,w.toUtc],['2026-07-01T05:00:00Z','2026-07-02T00:00:00Z']);return answer('Please check the pump.')}];
+  assert.equal((await ask(await create(),'How warm was Pump-01 that night?')).status,200);
+  // A good answer survives when the model has nothing to add to the missing chart.
+  responses=[tool('calculate',{sql:'SELECT avg(temperature) AS average_temperature FROM readings',devices:['Pump-01'],metrics:['Temperature'],fromUtc:'2026-07-01T10:00:00+05:00',toUtc:'2026-07-02T05:00:00+05:00'}),answer('Please check the pump.'),answer(''),answer('')];
+  const survived=await ask(await create(),"Show me a chart of the temperature");
+  assert.ok(survived.status===200&&survived.data.answer.includes("Please check the pump")&&survived.data.answer.includes("could not draw"),JSON.stringify(survived.data).slice(0,400));
+  // Without a chart the text says so and cannot claim one.
+  responses=[query(hours),answer('The chart shows the hours.'),answer('The chart shows the hours.'),answer('The chart shows the hours.')];
+  const missing=(await ask(await create(),'Show a graph of the hours above 45 °C in January 2026')).data.answer;
+  assert.ok(!/chart shows/.test(missing),missing);
   // A number of its own is not shown. The result in plain words is.
   responses=[query(hours),answer('It was hot for 98765 hours.'),answer('It was hot for 98764 hours.')];
   const invented=(await ask(await create(),'How long was Pump-01 above 45 °C in January 2026?')).data.answer;
