@@ -1,11 +1,12 @@
 using System.Globalization;
 using System.Net.Http.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Npgsql;
 
 namespace IoT.Data;
 
-// Read-only data functions. No model calls or simulation fault labels.
+// Read-only data functions. No model calls or injected fault labels.
 public sealed class TelemetryQueries(HttpClient registry,string database)
 {
     public const string Node="lab/lab-gw";
@@ -16,10 +17,9 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
         // Only the approved local catalogue supplies an equipment type. Unknown devices remain unclassified.
         public string? EquipmentType=>Id switch {"Pump-01" or "Pump-02"=>"pump","Motor-01"=>"motor","Tank-01"=>"tank","Weather-01"=>"weather station",_=>null};
     }
-    // Generated 15-minute history lives in its own table, away from live retention and rollups.
-    public const string HistoryOrigin="history";
     public const int HistoryIntervalSeconds=900;
-    public record Window(DateTime FromUtc,DateTime ToUtc,string Origin);
+    // Close reads the 10-second readings behind the history. Only Choose sets it, for a period that the gateway captured.
+    public record Window(DateTime FromUtc,DateTime ToUtc,[property:JsonIgnore] bool Close=false);
     public record Observation(DateTime Time,DateTime? ReceivedAt,double? Value,string Quality);
     public record DeviceObservation(DateTime Time,Dictionary<string,double?> Values);
     public record Series(string Node,string Device,string MetricId,string Metric,string Unit,Window Window,
@@ -57,25 +57,23 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
             throw new ArgumentException("Use an ISO timestamp with Z or a timezone offset.");
         return value.UtcDateTime;
     }
-    public static Window ParseWindow(string? from,string? to,string origin,DateTime? clock=null)
+    public static Window ParseWindow(string? from,string? to,DateTime? clock=null)
     {
         var now=clock ?? DateTime.UtcNow;
         var end=to is null ? now : ParseTime(to);
         var start=from is null ? end.AddMinutes(-10) : ParseTime(from);
-        if(origin is not ("mqtt" or "seed" or HistoryOrigin)) throw new ArgumentException("Origin must be mqtt, history or seed.");
-        var days=origin==HistoryOrigin ? 366 : 31;
-        if(start>=end || end>now || end-start>TimeSpan.FromDays(days))
-            throw new ArgumentException($"Use an ordered time range ending at or before now, no longer than {days} days for {origin}.");
-        return new(start,end,origin);
+        if(start>=end || end>now || end-start>TimeSpan.FromDays(366))
+            throw new ArgumentException("Use an ordered time range ending at or before now, no longer than 366 days.");
+        return new(start,end);
     }
 
     // "April" written as midnight UTC would leave out the first hours of April and add some of May. A date means midnight for the user.
     // This needs the text that the model wrote. With another time beside it, midnight UTC is a real time, such as 5 AM in Pakistan.
     public static (string? From,string? To) Dates(string? from,string? to)
     {
-        // Models end February on the 29th or 30th in every year. Such a day means the first days of March, as the end is exclusive.
+        // Models end February on the 29th or 30th in every year. Midnight of such a day means the end of the month, and 23:59 its last day.
         static string? Real(string? text)=>text is not null && Regex.Match(text,@"^(\d{4})-(0[1-9]|1[0-2])-(29|30|31)") is {Success:true} m && int.Parse(m.Groups[1].Value) is >0 and var year && int.Parse(m.Groups[2].Value) is var month &&
-            int.Parse(m.Groups[3].Value) is var day && day>DateTime.DaysInMonth(year,month) ? new DateTime(year,month,1).AddDays(day-1).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)+text[10..] : text;
+            int.Parse(m.Groups[3].Value) is var day && day>DateTime.DaysInMonth(year,month) ? new DateTime(year,month,1).AddMonths(1).AddDays(text[10..].StartsWith("T23:59") ? -1 : 0).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)+text[10..] : text;
         (from,to)=(Real(from),Real(to));
         static bool Is(string? text,string zone)=>text is null || Regex.IsMatch(text,@"^\d{4}-\d\d-\d\d(?:T(?:00:00(?::00(?:\.0+)?)?|23:59(?::59(?:\.\d+)?)?)"+zone+")?$");
         bool both=Is(from,"(?:Z|\\+00:00)?") && Is(to,"(?:Z|\\+00:00)?");
@@ -84,32 +82,40 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
         return (Local(from),Local(to));
     }
 
-    // A model that guesses the source finds nothing in the other one and reports that there are no readings. So the dates decide,
-    // unless a source was asked for that has readings then.
-    public async Task<Window> Choose(string from,string to,string? origin,DateTime clock,CancellationToken ct)
+    // The history answers everything. A closer look needs every finished quarter of an hour in the period to be captured, because the
+    // 10-second readings lack the time that was filled. They are kept for 90 days. The last minutes are always a closer look, so that they
+    // show what the devices do now, also right after a start.
+    public async Task<Window> Choose(string? from,string? to,DateTime clock,CancellationToken ct)
     {
-        var asked=ParseWindow(from,to,origin ?? HistoryOrigin,clock);
-        if(origin=="seed") return asked;
+        var asked=ParseWindow(from,to,clock);
+        if(asked.ToUtc-asked.FromUtc>TimeSpan.FromDays(31)) return asked;
         await using var db=new NpgsqlConnection(database);
         await db.OpenAsync(ct);
-        async Task<(double Hours,string Covers)> There(string table,string where)
-        {
-            await using var cmd=new NpgsqlCommand($"SELECT min(time),max(time) FROM {table} WHERE node=$1{where}",db) {CommandTimeout=5};
-            cmd.Parameters.AddWithValue(Node);
-            try
-            {
-                await using var row=await cmd.ExecuteReaderAsync(ct);
-                if(!await row.ReadAsync(ct) || row.IsDBNull(0)) return (0,"");
-                var (first,last)=(row.GetDateTime(0),row.GetDateTime(1));
-                return (((asked.ToUtc<last ? asked.ToUtc : last)-(asked.FromUtc>first ? asked.FromUtc : first)).TotalHours,FormattableString.Invariant($"{first.ToLocalTime():d MMMM yyyy} to {last.ToLocalTime():d MMMM yyyy}"));
-            }
-            catch(PostgresException e) when(e.SqlState==PostgresErrorCodes.UndefinedTable) { return (0,""); }
-        }
-        var generated=await There("simulated_history","");
-        var live=await There("readings"," AND origin='mqtt'");
-        if(origin is null) return ParseWindow(from,to,generated.Hours>0 && generated.Hours>live.Hours || live.Hours<=0 && asked.ToUtc-asked.FromUtc>TimeSpan.FromDays(31) ? HistoryOrigin : "mqtt",clock);
-        var (own,other,name)=origin==HistoryOrigin ? (generated,live,"generated") : (live,generated,"live");
-        return own.Hours<=0 && other.Hours>0 ? throw new ArgumentException($"There are no {name} readings in this period.{(own.Covers=="" ? "" : $" They cover {own.Covers}.")} Leave out origin, then the {(name=="live" ? "generated" : "live")} readings are used.") : asked;
+        var slot=TimeSpan.FromSeconds(HistoryIntervalSeconds);
+        DateTime Down(DateTime time)=>new(time.Ticks-time.Ticks%slot.Ticks,DateTimeKind.Utc);
+        DateTime Up(DateTime time)=>Down(time.AddTicks(slot.Ticks-1));
+        // Whether the period ends in the quarter of an hour that is still running.
+        bool current=Up(asked.ToUtc)>clock;
+        var finished=current ? Down(clock) : Up(asked.ToUtc);
+        await using var cmd=new NpgsqlCommand($"""
+            SELECT (SELECT count(DISTINCT time) FROM {DeviceHistory.View} WHERE node=$1 AND captured AND time>$2 AND time<=$4),
+                (SELECT min(time) FROM readings WHERE node=$1 AND origin='mqtt'),
+                (SELECT max(time) FROM readings WHERE node=$1 AND origin='mqtt' AND time>=$2 AND time<$3)
+            """,db) {CommandTimeout=5};
+        cmd.Parameters.AddWithValue(Node);
+        cmd.Parameters.AddWithValue(asked.FromUtc);
+        cmd.Parameters.AddWithValue(asked.ToUtc);
+        cmd.Parameters.AddWithValue(finished);
+        await using var row=await Execute(cmd,ct);
+        await row.ReadAsync(ct);
+        long quarters=Math.Max(0,(finished-Down(asked.FromUtc)).Ticks/slot.Ticks);
+        bool kept=!row.IsDBNull(1) && row.GetDateTime(1)<asked.FromUtc+slot;
+        DateTime? newest=row.IsDBNull(2) ? null : row.GetDateTime(2);
+        // Without any reading in the last minutes the answer has to say so. A past period can still have one in the history.
+        bool complete=kept && row.GetInt64(0)>=quarters && (current || newest is not null);
+        if(complete || current && newest>finished && asked.ToUtc-asked.FromUtc<=TimeSpan.FromMinutes(30)) return asked with { Close=true };
+        // A few minutes between two readings of the history are answered with the reading before them. The window says so.
+        return Up(asked.FromUtc)<asked.ToUtc ? asked : new(Down(asked.FromUtc),Up(asked.ToUtc)<clock ? Up(asked.ToUtc) : clock);
     }
 
     // Names ignore case, spaces, punctuation and leading zeros, so "pump 1" is Pump-01 and "outdoor_temperature" is OutdoorTemperature.
@@ -162,47 +168,21 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
         cmd.Parameters.AddWithValue(Node);
         cmd.Parameters.AddWithValue(device.Id);
         cmd.Parameters.AddWithValue(metric.Id);
-        cmd.Parameters.AddWithValue(window.Origin);
         cmd.Parameters.AddWithValue(window.FromUtc);
         cmd.Parameters.AddWithValue(window.ToUtc);
         return cmd;
     }
-    static string MetricSource(string origin)=>$"""
-        FROM {(origin==HistoryOrigin ? "(SELECT *,'history' AS origin FROM simulated_history)" : "readings")} r
-        JOIN metric_catalog c USING(node,device,metric)
-        WHERE r.node=$1 AND r.device=$2 AND c.registry_id=$3 AND r.origin=$4
+    internal static string Readings(Window window)=>window.Close ? "(SELECT * FROM readings WHERE origin='mqtt')" : DeviceHistory.View;
+    static string Source(Window window)=>$"""
+        FROM {Readings(window)} r JOIN metric_catalog c USING(node,device,metric)
+        WHERE r.node=$1 AND r.device=$2 AND c.registry_id=$3 AND r.time >= $4 AND r.time < $5
         """;
-    static string Source(string origin)=>MetricSource(origin)+" AND r.time >= $5 AND r.time < $6";
-    internal static int Interval(Device device,string origin)=>origin==HistoryOrigin ? HistoryIntervalSeconds : Math.Max(1,device.PollIntervalSeconds);
+    internal static int Interval(Device device,Window window)=>window.Close ? Math.Max(1,device.PollIntervalSeconds) : HistoryIntervalSeconds;
 
-    static async Task<NpgsqlDataReader> Execute(NpgsqlCommand cmd,string origin,CancellationToken ct)
+    internal static async Task<NpgsqlDataReader> Execute(NpgsqlCommand cmd,CancellationToken ct)
     {
         try { return await cmd.ExecuteReaderAsync(ct); }
-        catch(PostgresException e) when(e.SqlState==PostgresErrorCodes.UndefinedTable && origin==HistoryOrigin)
-        { throw new ArgumentException("No generated history. Run scripts/Seed-LabHistory.ps1 first."); }
-    }
-
-    // The available range of generated data, for the Data Explorer.
-    public async Task<Window?> SeedWindow(string device,string metric,CancellationToken ct,string origin="seed")
-    {
-        if(origin is not ("seed" or HistoryOrigin)) throw new ArgumentException("Origin must be seed or history.");
-        var d=FindDevice(await Inventory(ct),device);
-        var m=FindMetric(d,metric);
-        await using var db=new NpgsqlConnection(database);
-        await db.OpenAsync(ct);
-        await using var cmd=new NpgsqlCommand("SELECT min(r.time),max(r.time) "+MetricSource(origin)+" AND r.time < now()",db) {CommandTimeout=5};
-        cmd.Parameters.AddWithValue(Node);
-        cmd.Parameters.AddWithValue(d.Id);
-        cmd.Parameters.AddWithValue(m.Id);
-        cmd.Parameters.AddWithValue(origin);
-        await using var row=await Execute(cmd,origin,ct);
-        if(!await row.ReadAsync(ct) || row.IsDBNull(0)) return null;
-        var start=row.GetDateTime(0);
-        var end=row.GetDateTime(1).AddSeconds(Interval(d,origin));
-        var now=DateTime.UtcNow;
-        if(end>now) end=now;
-        var earliest=end.AddDays(-366);
-        return new Window(start<earliest ? earliest : start,end,origin);
+        catch(PostgresException e) when(e.SqlState==PostgresErrorCodes.UndefinedTable && e.MessageText.Contains(DeviceHistory.View)) { throw new ArgumentException(DeviceHistory.Missing); }
     }
 
     public async Task<DeviceObservation[]> RecentDevice(Device device,IReadOnlyDictionary<string,string> signals,
@@ -250,11 +230,11 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
         var m=FindMetric(d,metric);
         await using var db=new NpgsqlConnection(database);
         await db.OpenAsync(ct);
-        var availability=receivedBy.HasValue ? " AND r.received_at <= $8" : "";
-        await using var cmd=Command(db,"SELECT r.time,r.received_at,r.value,r.quality "+Source(window.Origin)+availability+" ORDER BY r.time LIMIT $7",d,m,window);
+        var availability=receivedBy.HasValue ? " AND r.received_at <= $7" : "";
+        await using var cmd=Command(db,"SELECT r.time,r.received_at,r.value,r.quality "+Source(window)+availability+" ORDER BY r.time LIMIT $6",d,m,window);
         cmd.Parameters.AddWithValue(limit+1);
         if(receivedBy is { } cutoff)cmd.Parameters.AddWithValue(cutoff);
-        using var rows=await Execute(cmd,window.Origin,ct);
+        using var rows=await Execute(cmd,ct);
         var observations=new List<Observation>();
         while(await rows.ReadAsync(ct))
         {
@@ -301,30 +281,30 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
                 SELECT r.time,r.value,
                   r.quality='good' AND r.value IS NOT NULL AND
                   r.value NOT IN ('NaN'::float8,'Infinity'::float8,'-Infinity'::float8) AS valid
-            """+"\n"+Source(window.Origin)+"\n"+"""
+            """+"\n"+Source(window)+"\n"+"""
             )
             SELECT count(*),count(*) FILTER(WHERE valid),
               min(value) FILTER(WHERE valid),max(value) FILTER(WHERE valid),avg(value) FILTER(WHERE valid),
               (SELECT value FROM samples WHERE valid ORDER BY time LIMIT 1),
               (SELECT value FROM samples WHERE valid ORDER BY time DESC LIMIT 1),
               min(time) FILTER(WHERE valid),max(time) FILTER(WHERE valid),
-              count(DISTINCT floor(extract(epoch FROM (time-$5))/$7))
+              count(DISTINCT floor(extract(epoch FROM (time-$4))/$6))
             FROM samples
             """,d,m,window);
-        cmd.Parameters.AddWithValue(Interval(d,window.Origin));
-        using var row=await Execute(cmd,window.Origin,ct);
+        cmd.Parameters.AddWithValue(Interval(d,window));
+        using var row=await Execute(cmd,ct);
         await row.ReadAsync(ct);
         double? Number(int i)=>row.IsDBNull(i)?null:row.GetDouble(i);
         var total=row.GetInt64(0);
         var valid=row.GetInt64(1);
         var first=Number(5);
         var last=Number(6);
-        long expected=(long)Math.Ceiling((window.ToUtc-window.FromUtc).TotalSeconds/Interval(d,window.Origin));
+        long expected=(long)Math.Ceiling((window.ToUtc-window.FromUtc).TotalSeconds/Interval(d,window));
         var occupied=row.GetInt64(9);
         return new(Node,d.Id,m.Id,m.Name,m.Unit,window,total,valid,total-valid,expected,occupied,Math.Max(0,expected-occupied),
             Math.Round(100d*occupied/expected,2),Number(2),Number(3),Number(4),first,last,
             first.HasValue && last.HasValue ? last-first : null,row.IsDBNull(7)?null:row.GetDateTime(7),row.IsDBNull(8)?null:row.GetDateTime(8),
-            window.Origin==HistoryOrigin ? "Generated history with one snapshot every 15 minutes. Coverage counts occupied 15-minute slots. Average is sample-weighted over good finite readings." :
+            !window.Close ? "One reading every 15 minutes. Coverage counts occupied 15-minute slots. Average is sample-weighted over good finite readings." :
             "Coverage counts occupied polling slots, including bad readings. Missing slots are estimated using the current registry polling interval; historical interval changes are unknown. Average is sample-weighted over good finite readings.");
     }
 
@@ -342,6 +322,6 @@ public sealed class TelemetryQueries(HttpClient registry,string database)
         return new {node=Node,metric,window,results,
             highestAverageDevices=results.All(r=>r.Average.HasValue) ?
                 results.Where(r=>r.Average==results.Max(x=>x.Average)).Select(r=>r.Device).ToArray() : [],
-            note="Compare averages over the same window and origin. Review each device's coverage and valid sample count; differing coverage may make the comparison misleading."};
+            note="Compare averages over the same window. Review each device's coverage and valid sample count; differing coverage may make the comparison misleading."};
     }
 }

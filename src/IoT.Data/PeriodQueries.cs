@@ -22,61 +22,61 @@ public sealed class PeriodQueries(TelemetryQueries data,SensingQueries sensing,s
 
     public async Task<object> Review(string[] devices,Window asked,string? incidentStore,DateTime now,CancellationToken ct)
     {
-        if(asked.Origin is not ("mqtt" or TelemetryQueries.HistoryOrigin)) throw new ArgumentException("Leave out origin.");
         var inventory=(await data.Inventory(ct)).Where(d=>d.Enabled).ToArray();
         var named=devices.Where(d=>!string.IsNullOrWhiteSpace(d) && !d.Equals("all",StringComparison.OrdinalIgnoreCase)).Select(d=>TelemetryQueries.FindDevice(inventory,d)).DistinctBy(d=>d.Id).ToArray();
         var notes=new List<string>();
-        var (from,to)=await Covered(asked,notes,ct);
+        var (from,to)=await Covered(asked,now,notes,ct);
         if(to-from<TimeSpan.FromHours(1)) throw new ArgumentException("There is less than an hour of readings in this period. Use get_latest_readings or get_metric_summary for a short time.");
         if(to-from>TimeSpan.FromDays(92.5)) throw new ArgumentException("A review covers at most 92 days. Choose a shorter period, or use get_trend or calculate for a longer one.");
-        // Slots start on a quarter of an hour, like the generated snapshots.
+        // Slots start on a quarter of an hour, like the history.
         from=new DateTime(from.Ticks-from.Ticks%PeriodReview.Slot.Ticks,DateTimeKind.Utc);
 
-        DateTime past=now.AddDays(-400),recent=now.AddDays(-30);
+        var past=now.AddDays(-400);
         var read=await Task.WhenAll(inventory.Select(async d=>(Device:d,
-            Period:await sensing.Averages(d,from,to,Step,ct,asked.Origin),
-            History:await sensing.Averages(d,past,now,Step,ct,TelemetryQueries.HistoryOrigin),
-            Live:await sensing.Averages(d,recent,now,Step,ct))));
-        // Live readings replace generated ones of the same time. The reviewed period keeps its own source.
-        var all=read.ToDictionary(r=>r.Device.Id,r=>{ var live=r.Live.Select(s=>s.Time).ToHashSet(); return r.History.Where(s=>!live.Contains(s.Time)).Concat(r.Live).OrderBy(s=>s.Time).ToArray(); });
+            Period:await sensing.Averages(d,from,to,Step,ct,history:true),
+            History:await sensing.Averages(d,past,now,Step,ct,history:true))));
+        var all=read.ToDictionary(r=>r.Device.Id,r=>r.History);
         var weather=read.FirstOrDefault(r=>r.Device.Metrics.Any(m=>m.Name=="OutdoorTemperature"));
         Func<DateTime,double?> Outdoor(Sample[] samples)=>UsualRange.Outdoor(samples);
         var before=Outdoor(weather.Device is null ? [] : all[weather.Device.Id]);
         var during=Outdoor(weather.Period ?? []);
         IncidentSearch.Found[] incidents;
         try { incidents=incidentStore is null || !File.Exists(incidentStore) ? [] : IncidentSearch.Between(incidentStore,inventory.Select(d=>d.Id).ToArray(),past,now); }
-        catch(SqliteException) { incidents=[]; }
-        if(incidentStore is null || !File.Exists(incidentStore)) notes.Add("Incident reports could not be read.");
+        catch(SqliteException) { incidents=[]; notes.Add(Unread); }
+        if(incidentStore is null || !File.Exists(incidentStore)) notes.Add(Unread);
         var inputs=read.Select(r=>Prepare(r.Device,r.Period,all[r.Device.Id],
             incidents.Where(i=>i.Device==r.Device.Id && i.Decision!="rejected").Select(i=>(i.Started-Lead,i.Closed ?? now)).ToArray(),before,from,to)).ToArray();
         var results=PeriodReview.Run(inputs,from,to,during);
         var shown=named.Length==0 ? results : named.Select(d=>results.Single(r=>r.Device==d.Id)).ToArray();
         if(named.Length==2) shown=PeriodReview.AtSameWorkload(shown,named.Select(d=>inputs.Single(i=>i.Device.Id==d.Id)).ToArray());
         return Describe(shown,named.Length>0,weather.Device is null ? null : results.Single(r=>r.Device==weather.Device.Id),
-            incidents.Where(i=>i.Started<to && (i.Closed is null || i.Closed>=from) && shown.Any(r=>r.Device==i.Device)).ToArray(),asked with { FromUtc=from,ToUtc=to },notes);
+            incidents.Where(i=>i.Started<to && (i.Closed is null || i.Closed>=from) && shown.Any(r=>r.Device==i.Device)).ToArray(),new(from,to),notes);
     }
 
-    // The part of the period that this source has. "December 2026" is partly practice data and partly live, and the missing part is not an outage.
-    async Task<(DateTime From,DateTime To)> Covered(Window asked,List<string> notes,CancellationToken ct)
+    // The part of the period that there are readings for. The time before the first and after the last one is not an outage.
+    async Task<(DateTime From,DateTime To)> Covered(Window asked,DateTime now,List<string> notes,CancellationToken ct)
     {
-        bool history=asked.Origin==TelemetryQueries.HistoryOrigin;
         await using var db=new NpgsqlConnection(database);
         await db.OpenAsync(ct);
-        await using var cmd=new NpgsqlCommand(history ? "SELECT min(time),max(time) FROM simulated_history WHERE node=$1" : "SELECT min(time),max(time) FROM readings WHERE node=$1 AND origin='mqtt'",db) {CommandTimeout=5};
+        await using var cmd=new NpgsqlCommand($"""
+            SELECT (SELECT min(time) FROM {DeviceHistory.Stored} WHERE node=$1),
+                greatest((SELECT max(time) FROM {DeviceHistory.Stored} WHERE node=$1 AND time<=$2),
+                    (SELECT date_bin('15 minutes',max(time),'2000-01-01 00:00Z') FROM readings WHERE node=$1 AND origin='mqtt' AND time<=$2))
+            """,db) {CommandTimeout=5};
         cmd.Parameters.AddWithValue(TelemetryQueries.Node);
-        try
-        {
-            await using var row=await cmd.ExecuteReaderAsync(ct);
-            if(!await row.ReadAsync(ct) || row.IsDBNull(0)) throw new ArgumentException("There are no readings in this period.");
-            var (first,last)=(row.GetDateTime(0),history ? row.GetDateTime(1)+PeriodReview.Slot : DateTime.MaxValue);
-            var (from,to)=(asked.FromUtc<first ? first : asked.FromUtc,asked.ToUtc>last ? last : asked.ToUtc);
-            if(from>=to) throw new ArgumentException("There are no readings in this period.");
-            if(from-asked.FromUtc>TimeSpan.FromHours(1)) notes.Add("Only the part from fromUtc on was reviewed. "+(history ? "There are no earlier readings." : "Earlier readings are practice data. Ask about them separately."));
-            if(asked.ToUtc-to>TimeSpan.FromHours(1)) notes.Add("Only the part until toUtc was reviewed. Later readings are live. Ask about them separately.");
-            return (from,to);
-        }
-        catch(PostgresException e) when(e.SqlState==PostgresErrorCodes.UndefinedTable) { throw new ArgumentException("No generated history. Run scripts/Seed-LabHistory.ps1 first."); }
+        cmd.Parameters.AddWithValue(now);
+        await using var row=await TelemetryQueries.Execute(cmd,ct);
+        if(!await row.ReadAsync(ct) || row.IsDBNull(0)) throw new ArgumentException("There are no readings in this period.");
+        var (first,last)=(row.GetDateTime(0),row.GetDateTime(1)+PeriodReview.Slot);
+        var (from,to)=(asked.FromUtc<first ? first : asked.FromUtc,asked.ToUtc>last ? last : asked.ToUtc);
+        if(from>=to) throw new ArgumentException("There are no readings in this period.");
+        if(from-asked.FromUtc>TimeSpan.FromHours(1)) notes.Add("Only the part from fromUtc on was reviewed. There are no earlier readings.");
+        if(asked.ToUtc-to>TimeSpan.FromHours(1)) notes.Add("Only the part until toUtc was reviewed. There are no later readings yet.");
+        return (from,to);
     }
+
+    // Not the same as no incidents.
+    public const string Unread="Incident reports could not be read.";
 
     static double Short(double value)=>Math.Round(value,Math.Abs(value)>=10 ? 1 : 2);
     // Every character costs model tokens, so empty parts are left out.
@@ -91,25 +91,25 @@ public sealed class PeriodQueries(TelemetryQueries data,SensingQueries sensing,s
         // Nothing at all was recorded, so this is not about one device.
         var silent=results.Length==0 ? [] : results[0].Missing.Where(g=>!g.OthersReported).ToArray();
         results=results.Select(r=>r with { Missing=r.Missing.Where(g=>g.OthersReported).ToArray() }).ToArray();
-        bool Plain(PeriodReview.Result r)=>r.Unusual.Length==0 && r.Missing.Length==0 && r.NotComparable.Length==0 && r.Stops.All(s=>s.Routine);
+        bool Plain(PeriodReview.Result r)=>r.Unusual.Length==0 && r.Missing.Length==0 && r.NotComparable.Length==0 && r.CoveragePercent>=PeriodReview.LeastCoverage && r.Stops.All(s=>s.Routine);
+        double off=silent.Sum(g=>(g.To-g.From).TotalHours)/(window.ToUtc-window.FromUtc).TotalHours;
         static Dictionary<string,object>[] Gaps(PeriodReview.Gap[] gaps)=>gaps.OrderByDescending(g=>g.To-g.From).Take(MostGaps).OrderBy(g=>g.From).Select(g=>Fields(("startedUtc",g.From),("endedUtc",g.To),("hours",Hours(g.From,g.To)))).ToArray();
-        var devices=results.Where(r=>named || !Plain(r)).Select(r=>Fields(("device",r.Device),("coveragePercent",r.CoveragePercent<100 && r.Missing.Length>0 ? r.CoveragePercent : null),
+        var devices=results.Where(r=>named || !Plain(r)).Select(r=>Fields(("device",r.Device),("coveragePercent",r.CoveragePercent<100 && r.Missing.Length>0 || r.CoveragePercent<PeriodReview.LeastCoverage ? r.CoveragePercent : null),("tooLittleRecorded",r.CoveragePercent<PeriodReview.LeastCoverage ? true : null),
             ("unusual",r.Unusual.Select(f=>Fields(("startedUtc",f.From),("endedUtc",f.To),("hours",Hours(f.From,f.To)),("slight",f.Whole ? true : null),
                 ("readings",f.Readings.Select(x=>Fields(("metric",x.Metric),("unit",x.Unit),("direction",x.Direction=="stuck" ? "did not move" : x.Direction+" than usual"),("averageThen",Short(x.Average)),("usualThen",Usual(x.Usual)))).ToArray()))).ToArray()),
             ("moreUnusual",r.More>0 ? r.More : null),
-            ("missing",Gaps(r.Missing)),("notJudged",r.NotComparable),
+            ("missing",Gaps(r.Missing)),("notJudged",r.NotComparable),("whyNotJudged",r.NotComparable.Length==0 ? null : r.Settling ? "temperatures need three hours to settle after each start or interruption" : "there are too few similar times in the past year to compare with"),
             ("stopped",r.Stops.OrderBy(s=>s.Routine).Take(MostStops).Select(s=>Fields(("startedUtc",s.From),("endedUtc",s.To),("hours",Hours(s.From,s.To)),("everyWeek",s.Routine))).ToArray()),
             ("metrics",named ? r.Rows.Select(x=>Fields(("metric",x.Metric),("unit",x.Unit),("average",Short(x.Average)),("usual",Usual(x.Usual)),("atSameWorkload",Usual(x.AtSameWorkload)),("weekBefore",Usual(x.WeekBefore)))).ToArray() : null))).ToArray();
-        if(results.Any(r=>r.NotComparable.Length>0)) notes.Add("What is listed under notJudged has too few comparable times in the past year, for example because it was never this hot.");
         if(results.Any(r=>r.Missing.Length>0)) notes.Add("While readings of one device are missing, the others were recorded. Its condition in that time is unknown.");
-        if(silent.Length>0) notes.Add("While nothing was recorded, the recording itself was off. This says nothing about the equipment.");
+        if(silent.Length>0) notes.Add("While nothing was recorded, the recording itself was off. This says nothing about the equipment."+(off>=0.1 ? " Tell the user that part of the period is unknown." : ""));
         notes.Add("Usual means at the same workload and weather in the rest of the past year.");
         if(results.Length>1 && named) notes.Add("No connection between these devices is known. They share the weather and similar working hours.");
-        return Fields(("window",window),("source",window.Origin==TelemetryQueries.HistoryOrigin ? "generated history" : "live (mqtt)"),("reviewed",results.Select(r=>r.Device).ToArray()),
-            ("nothingUnusual",results.Where(Plain).Select(r=>r.Device).ToArray()),("devices",devices),("nothingRecorded",Gaps(silent)),
+        return Fields(("window",window),("reviewed",results.Select(r=>r.Device).ToArray()),
+            ("nothingUnusual",results.Where(Plain).Select(r=>r.Device).ToArray()),("devices",devices),("nothingRecorded",Gaps(silent)),("recordedPercent",off>=0.1 ? (int)Math.Round(100*(1-off)) : null),
             ("weather",weather?.Rows.FirstOrDefault(x=>x.Metric=="OutdoorTemperature") is { } o && results.All(r=>r.Device!=weather.Device || !named) ? Fields(("device",weather.Device),("metric",o.Metric),("unit",o.Unit),("average",Short(o.Average)),("usual",Usual(o.Usual))) : null),
             ("comparison",named ? PeriodReview.Compare(results) : null),
-            ("incidents",incidents.TakeLast(MostIncidents).Select(i=>Fields(("device",i.Device),("pattern",i.Pattern),("startedUtc",i.Started),("recoveredUtc",i.Closed),("report",string.IsNullOrEmpty(i.Note) ? Cut(i.Report) : null),("decision",i.Decision),("reviewNote",string.IsNullOrEmpty(i.Note) ? null : Cut(i.Note)),("source",i.Fictional ? "fictional past incident" : "live"))).ToArray()),
+            ("incidents",incidents.TakeLast(MostIncidents).Select(i=>Fields(("device",i.Device),("pattern",i.Pattern),("startedUtc",i.Started),("recoveredUtc",i.Closed),("report",string.IsNullOrEmpty(i.Note) ? Cut(i.Report) : null),("decision",i.Decision),("reviewNote",string.IsNullOrEmpty(i.Note) ? null : Cut(i.Note)))).ToArray()),
             ("moreIncidents",incidents.Length>MostIncidents ? incidents.Length-MostIncidents : null),("notes",notes.ToArray()));
     }
 }

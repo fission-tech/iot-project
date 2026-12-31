@@ -21,13 +21,13 @@ async function get(op,params={}){
  const status=await get('status');assert.equal(status.data.registeredCount,5);
  const latest=await get('latest');assert.equal(latest.data.readings.length,26);
  assert.equal((await get('latest',{device:'Pump-01',metric:'Temperature'})).data.readings.length,1);
- const seedWindow=await get('seed-window',{device:'Pump-01',metric:'Temperature'});
- assert.ok(seedWindow.data.window);
- const params={device:'Pump-01',metric:'Temperature',origin:'seed',
-  from:seedWindow.data.window.fromUtc,to:seedWindow.data.window.toUtc};
- const seed=await get('history',params);
- assert.equal(seed.data.observations.length,55);
- const values=seed.data.observations.filter(r=>r.quality==='good'&&Number.isFinite(r.value)).map(r=>r.value);
+ // One day in the first year of the history, and the last days without a hole, whether the lab ran or not.
+ const params={device:'Pump-01',metric:'Temperature',from:'2026-03-02T00:00:00Z',to:'2026-03-03T00:00:00Z'};
+ const day=await get('history',params);
+ assert.equal(day.data.observations.length,96);
+ const now=Date.now(),recent=(await get('summary',{...params,from:new Date(now-5*864e5).toISOString(),to:new Date(now-36e5).toISOString()})).data;
+ assert.ok(recent.expectedSlots-recent.occupiedSlots<=1,JSON.stringify(recent));
+ const values=day.data.observations.filter(r=>r.quality==='good'&&Number.isFinite(r.value)).map(r=>r.value);
  const summary=await get('summary',params);
  assert.equal(summary.status,200);assert.equal(summary.data.validSamples,values.length);
  assert.ok(Math.abs(summary.data.average-values.reduce((a,b)=>a+b,0)/values.length)<1e-8);
@@ -37,13 +37,13 @@ async function get(op,params={}){
  const cases=[
  ['history',{...params,limit:501},400],['history',{...params,limit:0},400],
  ['history',{...params,limit:'oops'},400],['summary',{...params,metric:"' OR 1=1 --"},404],
- ['summary',{...params,device:'unknown'},404],['summary',{...params,origin:'all'},400],
+ ['summary',{...params,device:'unknown'},404],
  ['summary',{...params,from:'2020-01-01T00:00:00'},400],
  ['summary',{...params,from:params.to,to:params.from},400],
  ['summary',{...params,to:'2099-01-01T00:00:00Z'},400],
- ['summary',{...params,from:'2020-01-01T00:00:00Z',to:'2020-03-01T00:00:00Z'},400],
+ ['summary',{...params,from:'2020-01-01T00:00:00Z',to:'2021-03-01T00:00:00Z'},400],
  ['compare',{...params,devices:'Pump-01,Pump-01'},400],
- ['latest',{metric:'Temperature'},400],['latest',{origin:'seed'},400],
+ ['latest',{metric:'Temperature'},400],['seed-window',{},404],
  ['devices',{node:'other/gateway'},404],['unknown',{},404]];
  for(const [op,p,code]of cases)assert.equal((await get(op,p)).status,code,op+' '+JSON.stringify(p));
  assert.equal((await fetch(base+'/data/status',{method:'POST'})).status,405);
@@ -53,8 +53,9 @@ async function get(op,params={}){
   await page.goto(new URL('#data',assistantUrl).href);
   await page.waitForFunction(()=>document.querySelector('#data-device').options.length===5);
   await page.selectOption('#data-device','Pump-01');
-  await page.selectOption('#data-origin','seed');
-  await page.waitForFunction(()=>new Date(document.querySelector('#data-from').value).getTime()<Date.now()-3600000);
+  assert.equal(await page.locator('#data-origin').count(),0);
+  assert.doesNotMatch(await page.innerText('body'),/simulat|practice data|fictional|made-up/i);
+  await page.fill('#data-from','2026-03-02T00:00');await page.fill('#data-to','2026-03-03T00:00');
   await page.click('[data-query=summary]');
   await page.waitForFunction(()=>document.querySelector('#data-results').innerText.includes('"validSamples"'));
   const shown=JSON.parse(await page.innerText('#data-results'));assert.equal(shown.validSamples,values.length);
@@ -84,5 +85,5 @@ async function get(op,params={}){
   assert.ok(path.resolve(state).startsWith(path.join(path.resolve(tmpdir()),'m2-unavailable-')));
   await rm(state,{recursive:true,force:true});
  }
- console.log('PASS M2 live APIs, seed arithmetic, limits/errors, GET-only methods, browser summary/comparison and dependency failure.');
+ console.log('PASS M2 live APIs, one history without holes, arithmetic, limits/errors, GET-only methods, browser summary/comparison and dependency failure.');
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -14,6 +14,8 @@ const near=(text,value)=>[-1e-6,0,1e-6].some(d=>text.includes(Math.abs(value)>=1
 const fallback='here is only the main result';
 // Words that only belong in the technical details.
 const technical=/[a-z]_[a-z]|\d{4}-\d\d-\d\dT|\bUTC\b|coverage|unavailable|rSquared|slope|mqtt|Tool results|[{}]/i;
+// "node assistant-tools.test.cjs 2" runs one of the three parts, so that they can run at the same time.
+const part=process.argv[2],runs=n=>!part||part===String(n);
 (async()=>{
  const state=await mkdtemp(path.join(tmpdir(),'m3-tools-'));
  let responses=[],requests=[],child;
@@ -56,6 +58,7 @@ const technical=/[a-z]_[a-z]|\d{4}-\d\d-\d\dT|\bUTC\b|coverage|unavailable|rSqua
  const details=async id=>(await api('chats/'+id)).data;
  try{
   await start();
+  if(runs(1)){
   const intro=await create();
   const name="I'm the IoT assistant in Aarij's Diagnostics Lab.";
   responses=[request=>{
@@ -145,8 +148,8 @@ const technical=/[a-z]_[a-z]|\d{4}-\d\d-\d\dT|\bUTC\b|coverage|unavailable|rSqua
    ['get_latest_readings',{device:'Pump-01',metric:'Temperature'},(text,data)=>{assert.ok(near(text,data.readings[0].value));assert.ok(text.includes(data.readings[0].unit))}],
    ['get_metric_history',{device:'Pump-01',metric:'Temperature',limit:1},(text,data)=>assert.ok(near(text,data.observations[0].value))],
    ['compare_devices',{devices:['Pump-01','Pump-02'],metric:'Temperature'},(text,data)=>{for(const row of data.results)assert.ok(near(text,row.average),text)}],
-   ['get_trend',{device:'Pump-01',metric:'Flow',origin:'mqtt',days:1},(text,data)=>assert.match(text,data.points.some(p=>p.average!==null)?/Pump-01's flow (?:shows no steady rise or fall|stayed about the same|rose|fell)|too few readings to tell/:/no readings/)],
-   ['correlate_metrics',{device:'Pump-01',metric:'Flow',influenceDevice:'Pump-01',influenceMetric:'Vibration',origin:'mqtt',days:1},text=>assert.match(text,/Pump-01's flow (?:and Pump-01's vibration do not clearly move together|(?:closely|partly) follows Pump-01's vibration)|not enough data/)]
+   ['get_trend',{device:'Pump-01',metric:'Flow',days:1},(text,data)=>assert.match(text,data.points.some(p=>p.average!==null)?/Pump-01's flow (?:shows no steady rise or fall|stayed about the same|rose|fell)|too few readings to tell/:/no readings/)],
+   ['correlate_metrics',{device:'Pump-01',metric:'Flow',influenceDevice:'Pump-01',influenceMetric:'Vibration',days:1},text=>assert.match(text,/Pump-01's flow (?:and Pump-01's vibration do not clearly move together|(?:closely|partly) follows Pump-01's vibration)|not enough data/)]
   ]){
    const facts=await create();responses=[tool(name,args),...Array(2).fill(answer('All devices stopped. Average is 99999. Wrong model prose.'))];
    const rendered=await ask(facts,'Read evidence');assert.equal(rendered.status,200);
@@ -154,8 +157,8 @@ const technical=/[a-z]_[a-z]|\d{4}-\d\d-\d\dT|\bUTC\b|coverage|unavailable|rSqua
    assert.ok(!rendered.data.answer.includes('Average is 99999.')&&rendered.data.answer.includes(fallback));
    assert.doesNotMatch(rendered.data.answer,technical);check(rendered.data.answer,data);
   }
-  responses=[tool('get_metric_summary',{device:'Pump-01',metric:'Temperature',origin:'seed',minutes:1}),answer('Average is 99999'),answer('Average is 99999')];
-  const empty=(await ask(await create(),'Read empty seed period')).data.answer;
+  responses=[tool('get_metric_summary',{device:'Pump-01',metric:'Temperature',fromUtc:'2020-01-01T00:00:00Z',toUtc:'2020-01-01T01:00:00Z'}),answer('Average is 99999'),answer('Average is 99999')];
+  const empty=(await ask(await create(),'Read an empty period')).data.answer;
   assert.match(empty,/There are no readings of Pump-01's temperature/);
   // Only the paragraph with an invented limit goes when the correction does not help. A wrong first paragraph leaves only the main result.
   responses=[tool('get_latest_readings',{device:'Pump-01',metric:'Temperature'}),...Array(2).fill(answer('Pump-01 is fine.\nIt works normally.\nCheck it above 98765 °C. Its bearings may be worn.'))];
@@ -185,11 +188,17 @@ const technical=/[a-z]_[a-z]|\d{4}-\d\d-\d\dT|\bUTC\b|coverage|unavailable|rSqua
   assert.match((await details(both)).evidence[0].how??reviewed,/Pump-02/);
   // A total does not answer a question about equal workload, so the model is sent back once.
   responses=[tool('calculate',{sql:'SELECT device, avg(flow) AS average_flow FROM readings GROUP BY 1',devices:['Pump-01','Pump-02'],metrics:['Flow'],fromUtc:new Date(Date.now()-3*864e5).toISOString(),toUtc:new Date().toISOString()}),answer('Both pumps moved water.'),p=>{assert.match(p.messages.at(-1).content,/same workload/);return two()},
-   answer('At the same workload Pump-01 and Pump-02 did about the same.')];
+   answer('At the same workload Pump-01 and Pump-02 did about the same in the part that was recorded.')];
   const equal=(await ask(await create(),'For the same workload, which pump moved more water, Pump-01 or Pump-02?')).data.answer;
   assert.ok(equal.startsWith('At the same workload Pump-01 and Pump-02')&&responses.length===0,equal);
+  // Two workloads have nothing else that they could be compared at.
+  responses=[tool('correlate_metrics',{device:'Pump-01',metric:'Load',influenceDevice:'Pump-02',influenceMetric:'Load',days:30}),p=>{
+   const result=p.messages.at(-1).content;assert.match(result,/Both devices are busy at similar times. These readings do not show that one affects the other/);assert.doesNotMatch(result,/link remains/);
+   return answer('Pump-01 and Pump-02 are often busy at the same time. That does not mean that one affects the other.')}];
+  const busy=(await ask(await create(),'Do Pump-01 and Pump-02 get busy at the same times?')).data.answer;
+  assert.ok(busy.startsWith('Pump-01 and Pump-02 are often busy'),busy);
   // Two devices that share only the working hours. The model reads words, not a correlation, and leftover technical sentences go.
-  responses=[tool('correlate_metrics',{device:'Pump-01',metric:'Temperature',influenceDevice:'Motor-01',influenceMetric:'Load',days:30,origin:'history'}),p=>{
+  responses=[tool('correlate_metrics',{device:'Pump-01',metric:'Temperature',influenceDevice:'Motor-01',influenceMetric:'Load',days:30}),p=>{
    const result=JSON.parse(p.messages.at(-1).content);assert.ok(result.betweenDevices&&!('correlation' in result)&&!('slope' in result),JSON.stringify(result));
    return answer('Pump-01 and Motor-01 are often busy together. The correlation is strong.');
   },answer('Pump-01 and Motor-01 are often busy together. Their correlation is strong.')];
@@ -205,13 +214,15 @@ const technical=/[a-z]_[a-z]|\d{4}-\d\d-\d\dT|\bUTC\b|coverage|unavailable|rSqua
   },p=>answer('Outdoors it is '+JSON.parse(p.messages.at(-1).content).readings[0].value+' °C.')];
   assert.match((await ask(await create(),'How warm is it outside?')).data.answer,/^Outdoors it is -?[\d.]+ °C\.$/);
   console.log('PASS MCP discovery/invocation, tool results, complete follow-up context and persistence');
+  }
+  if(runs(2)){
   for(const [name,args] of [
    ['stop_device',{}],['get_metric_summary','not json'],
    ['get_metric_summary',{device:'Pump-01',metric:'Temperature',url:'http://untrusted'}],
    ['get_metric_summary',{device:'Pump-01',metric:'Temperature',minutes:'ten'}],
    ['get_metric_summary',{device:'Unknown',metric:'Temperature'}],
    ['get_metric_history',{device:'Pump-01',metric:'Temperature',limit:41}],
-   ['get_metric_summary',{device:'Pump-01',metric:'Temperature',origin:'all'}]
+   ['get_metric_summary',{device:'Pump-01',metric:'Temperature',origin:'history'}]
   ]){
    const bad=await create();responses=[tool(name,args),answer('Unverified answer must not be accepted.')];
    const result=await ask(bad,'Read data');assert.equal(result.status,200);
@@ -339,8 +350,12 @@ const technical=/[a-z]_[a-z]|\d{4}-\d\d-\d\dT|\bUTC\b|coverage|unavailable|rSqua
   // One period against itself is not a comparison. The model is pointed to the right tool.
   const week={fromUtc:'2026-12-01T00:00:00Z',toUtc:'2026-12-08T00:00:00Z'};
   responses=[tool('compare_periods',{device:'Pump-01',metric:'Temperature',firstFromUtc:week.fromUtc,firstToUtc:week.toUtc,secondFromUtc:week.fromUtc,secondToUtc:week.toUtc}),
-   p=>{assert.match(p.messages.at(-1).content,/Both periods are the same\. Use compare_devices/);return tool('compare_devices',{devices:['Pump-01','Pump-02'],metric:'Temperature',origin:'history',...week})},answer('Please check the cooler pump too.')];
+   p=>{assert.match(p.messages.at(-1).content,/Both periods are the same\. Use compare_devices/);return tool('compare_devices',{devices:['Pump-01','Pump-02'],metric:'Temperature',...week})},answer('Please check the cooler pump too.')];
   assert.match((await ask(await create(),'Which pump was warmer that week?')).data.answer,/average temperature [^]*Please check the cooler pump too\./);
+  console.log('PASS '+(documents?'document citations':'document checks skipped, search_documents not offered')+' and questions about the application');
+  console.log('PASS invalid JSON/arguments, unknown/write tools, query bounds, six-call limit, timeout/model failure and recovery');
+  }
+  if(runs(3)){
   // The model writes a query. A failed one goes back to it, and the corrected result supports the answer.
   const january={fromUtc:'2026-01-01T00:00:00Z',toUtc:'2026-02-01T00:00:00Z'};
   const query=sql=>tool('calculate',{sql,devices:['pump 1'],metrics:['temperature'],...january});
@@ -350,9 +365,9 @@ const technical=/[a-z]_[a-z]|\d{4}-\d\d-\d\dT|\bUTC\b|coverage|unavailable|rSqua
    p=>{measured=JSON.parse(p.messages.at(-1).content).rows[0][0];return answer('Pump-01 was above 45 °C for '+shown(measured)+' hours in January 2026.')}];
   const hot=await create();
   const long=(await ask(hot,'How many hours was Pump-01 above 45 °C in January 2026?')).data.answer;
-  assert.ok(measured>0&&long===`Pump-01 was above 45 °C for ${shown(measured)} hours in January 2026.\n\nThe readings used here are made-up practice data, not live readings.`,long);
+  assert.ok(measured>0&&long===`Pump-01 was above 45 °C for ${shown(measured)} hours in January 2026.`,long);
   assert.match((await details(hot)).evidence[0].how,/^I let the database calculate this from the temperature of Pump-01 in January 2026/);
-  // A chart is drawn from all rows of the query, although the model reads only a few of them. The dates choose the source.
+  // A chart is drawn from all rows of the query, although the model reads only a few of them.
   const year={fromUtc:'2026-01-01T00:00:00+05:00',toUtc:'2026-12-20T00:00:00+05:00'};
   const drawing=(extra={})=>tool('calculate',{sql:"SELECT date_trunc('day',time) AS day, device, avg(vibration) AS average_vibration FROM readings GROUP BY 1,2 ORDER BY 1",devices:['Motor-01','Pump-02'],metrics:['Vibration'],...year,...extra});
   let read;
@@ -360,8 +375,8 @@ const technical=/[a-z]_[a-z]|\d{4}-\d\d-\d\dT|\bUTC\b|coverage|unavailable|rSqua
    p=>{read=p.messages.at(-1).content;return answer('The chart shows the vibration of both devices.')}];
   const picture=await create();
   const described=(await ask(picture,'Draw a graph of the vibration of Motor-01 and Pump-02 in 2026')).data.answer;
-  assert.ok(described.startsWith('The chart shows the vibration of both devices.')&&described.includes('made-up practice data'),described);
-  assert.ok(read.length<2500&&JSON.parse(read).window.origin==='history',read);
+  assert.ok(described.startsWith('The chart shows the vibration of both devices.')&&!/practice|made-up|simulat/i.test(described),described);
+  assert.ok(read.length<2500&&!('origin' in JSON.parse(read).window),read);
   const [chart]=(await details(picture)).evidence[0].charts,rows=JSON.parse((await details(picture)).evidence[0].tools.at(-1).result).rows;
   assert.equal(chart.title,'Average vibration per day');assert.equal(chart.yUnit,'mm/s');assert.deepEqual(chart.series.map(s=>s.name),['Motor-01','Pump-02']);
   for(const s of chart.series)assert.deepEqual(s.values.filter(v=>v!==null),rows.filter(r=>r[1]===s.name).map(r=>r[2]));
@@ -398,15 +413,15 @@ const technical=/[a-z]_[a-z]|\d{4}-\d\d-\d\dT|\bUTC\b|coverage|unavailable|rSqua
   const influence=()=>tool('compare_periods',{device:'Pump-01',metric:'Temperature',firstFromUtc:'2026-01-01T00:00:00Z',firstToUtc:'2026-02-01T00:00:00Z',secondFromUtc:minutes(5),secondToUtc:minutes(0),influenceDevice:'Weather-01',influenceMetric:'OutdoorTemperature'});
   responses=[influence(),answer('The readings are similar.'),p=>{assert.equal(p.tools,undefined);assert.match(p.messages.at(-1).content,/probably or may/);return answer('GREETING\nThe readings are similar. The workload may explain it.')}];
   const explained=(await ask(await create(),'Is it the weather?')).data;
-  assert.match(explained.answer,/The workload may explain it\.\n\nThis is a likely explanation, not a proven one\.\n\nThe readings in January 2026 are made-up practice data, not live readings\.$/);
+  assert.match(explained.answer,/The workload may explain it\.\n\nThis is a likely explanation, not a proven one\.$/);
   assert.ok(!explained.answer.includes('GREETING'),explained.answer);
   responses=[influence(),answer('The readings are similar.'),answer('It probably rose by 98765 °C.')];
   const kept=(await ask(await create(),'Is it the weather?')).data.answer;
   assert.ok(kept.includes('The readings are similar.')&&!kept.includes('98765'),kept);
   responses=[answer('SYSTEM')];
   assert.match((await ask(await create(),'How does data flow in this application?')).data.answer,/gateway[^]*MQTT[^]*TimescaleDB/);
-  console.log('PASS '+(documents?'document citations':'document checks skipped, search_documents not offered')+' and questions about the application');
-  console.log('PASS invalid JSON/arguments, unknown/write tools, query bounds, six-call limit, timeout/model failure and recovery');
+  console.log('PASS queries, charts, refused changes and likely reasons');
+  }
  }finally{
   await stop();await new Promise(r=>model.close(r));
   assert.ok(path.resolve(state).startsWith(path.join(path.resolve(tmpdir()),'m3-tools-')));

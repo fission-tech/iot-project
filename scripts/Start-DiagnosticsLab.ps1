@@ -46,6 +46,8 @@ try {
         $compose = @('compose','-f',"$repo/compose.yaml",'-f',"$repo/compose.lab.yaml")
         & docker @compose up -d --build --wait lab-simulator lab-gateway
         if ($LASTEXITCODE) { throw 'Local telemetry startup failed. Check Docker Desktop and .env.' }
+        # The lab is not always running. The assistant opens only once the time in between is complete.
+        & (Join-Path $PSScriptRoot 'Update-LabHistory.ps1')
     }
     if ($ModelProvider -eq 'local') {
         New-Item -ItemType Directory -Force -Path $runtime | Out-Null

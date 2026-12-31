@@ -64,7 +64,6 @@ static partial class ToolAnswer
         if(first.Day==1 && end.Day==1 && end.TimeOfDay==TimeSpan.Zero && first.AddMonths(1)==end) return "in "+first.ToString("MMMM yyyy",CultureInfo.InvariantCulture);
         return $"from {(first.Year!=last.Year ? Day(first) : first.Month!=last.Month ? first.ToString("d MMMM",CultureInfo.InvariantCulture) : first.Day)} to {Day(last)}";
     }
-    static string Source(JsonNode? source)=>source?.ToString() is { } s && (s.Contains("history") || s.Contains("seed")) ? "generated practice data" : "live readings";
     static bool Gaps(JsonNode? result)=>Value(result?["coveragePercent"]) is <90;
     // One sentence about missing readings. "Some" must not hide that nearly all are missing.
     static string Missing(IEnumerable<(JsonNode? Row,string Where)> rows)
@@ -72,32 +71,6 @@ static partial class ToolAnswer
         var parts=rows.Where(r=>Gaps(r.Row)).GroupBy(r=>Value(r.Row!["coveragePercent"])<50 ? "most" : "some").OrderBy(g=>g.Key)
             .Select(g=>$"{g.Key} readings are missing{(g.First().Where=="" ? "" : " "+List(g.Select(r=>r.Where).Distinct()))}").ToArray();
         return parts.Length==0 ? "" : $" {Capital(string.Join(" and ",parts))}, so this is less certain.";
-    }
-
-    // Everything here is simulated, but the made-up past must not pass for live readings. The host says so below every answer.
-    public static string Practice(ToolEvidence[] evidence,DateTime now)
-    {
-        var used=evidence.Where(e=>!e.Error).Select(e=>(e.Name,Data:JsonNode.Parse(e.Result)!)).ToArray();
-        // A lookup without readings shows nothing, so it is neither practice data nor live.
-        var periods=used.SelectMany(e=>e.Name=="compare_periods" ? new[] {e.Data["first"]!,e.Data["second"]!}.Where(p=>Value(p["average"]) is not null).Select(p=>(Window:p,From:p["source"])) :
-            e.Data["window"] is JsonObject w && e.Name!="search_incidents" && (e.Name=="calculate" || !Empty(e.Name,e.Data)) ? [(Window:(JsonNode)w,From:e.Data["source"] ?? w["origin"])] : []).ToArray();
-        var made=periods.Where(p=>Source(p.From)!="live readings").ToArray();
-        var generated=made.Select(p=>Period(p.Window,now)).Distinct().ToArray();
-        var alive=periods.Except(made).Select(p=>(From:Time(p.Window["fromUtc"]),To:Time(p.Window["toUtc"]))).ToList();
-        if(used.Any(e=>e.Name is "get_latest_readings" or "get_device_status")) alive.Add((now.AddMinutes(-10),now));
-        bool live=alive.Count>0;
-        // The same period can hold both, such as a generated month and the current reading.
-        bool both=made.Any(p=>alive.Any(a=>a.From<Time(p.Window["toUtc"]) && a.To>Time(p.Window["fromUtc"])));
-        var incidents=used.Where(e=>e.Name=="search_incidents").SelectMany(e=>Items(e.Data,"incidents")).DistinctBy(i=>$"{i["id"]} {i["startedUtc"]}").ToArray();
-        // Reports of the same made-up year, found by a review.
-        bool reports=used.Any(e=>e.Name=="review_period" && Items(e.Data,"incidents").Any(i=>$"{i["source"]}".Contains("fictional")));
-        var fictional=incidents.Where(i=>$"{i["source"]}".Contains("fictional")).ToArray();
-        var lines=new List<string>();
-        if(generated.Length>0) lines.Add(both ? $"Some of the readings {List(generated)} are made-up practice data. The newest ones are live." :
-            $"The readings {(reports ? "and incident reports " : "")}{(live ? List(generated)+" " : "used here ")}are made-up practice data, not live readings.");
-        if(fictional.Length>0) lines.Add(fictional.Length==incidents.Length ? (fictional.Length==1 ? "This incident is a made-up example." : "These incidents are made-up examples.") :
-            $"The {(fictional.Length==1 ? "incident" : "incidents")} of {List(fictional.Select(i=>Time(i["startedUtc"]) is { } t ? Day(t.ToLocalTime()) : "an unknown date"))} {(fictional.Length==1 ? "is a made-up example" : "are made-up examples")}.");
-        return string.Join(' ',lines);
     }
 
     static string Document(JsonNode p)=>$"{p["title"] ?? p["document"]}, section {p["section"]}, page {p["page"]}";
@@ -194,10 +167,9 @@ static partial class ToolAnswer
         {
             var known=Value(first["average"]) is not null ? (Row:first,When:before,Other:after) : (Row:second,When:after,Other:before);
             if(Value(known.Row["average"]) is null) return $"There are no readings of {subject} {string.Join(" or ",new[] {before,after}.Distinct())}.";
-            // One period can also be asked from two sources, of which only one has readings.
             return $"{Capital(subject)} averaged {With(known.Row["average"],data["unit"])} {known.When}."+Missing([(known.Row,"")])+(before==after ? "" : $" There are no readings {known.Other}, so I cannot compare the two periods.");
         }
-        if(before==after) return $"{Capital(subject)} averaged {With(b,data["unit"])} in the {Source(second["source"])} and {With(a,data["unit"])} in the {Source(first["source"])} {after}.";
+        if(before==after) return $"{Capital(subject)} averaged {With(b,data["unit"])} {after}.";
         if(data["unit"]?.ToString()=="boolean")
             return $"{($"{data["metric"]}"=="Running" ? $"{data["device"]} was running" : $"{Capital(subject)} was on")} {Short(b*100)}% of the time {after}, compared with {Short(a*100)}% {before}."+Missing([(first,before),(second,after)]);
         var difference=b-a;
@@ -215,7 +187,7 @@ static partial class ToolAnswer
     }
 
     // The main result of each lookup in one plain sentence, for when the model gives no usable answer.
-    public static string Plain(ToolEvidence[] evidence,DateTime now)=>string.Join("\n\n",Useful(evidence,now).OrderBy(e=>e.Name=="search_documents").Select(e=>Lead(e,now) ?? Result(e.Name,JsonNode.Parse(e.Result)!,now)).Append(Practice(evidence,now)).Where(t=>t.Length>0).Distinct());
+    public static string Plain(ToolEvidence[] evidence,DateTime now)=>string.Join("\n\n",Useful(evidence,now).OrderBy(e=>e.Name=="search_documents").Select(e=>Lead(e,now) ?? Result(e.Name,JsonNode.Parse(e.Result)!,now)).Where(t=>t.Length>0).Distinct());
     static IEnumerable<ToolEvidence> Unique(ToolEvidence[] evidence)=>evidence.Where(e=>!e.Error).GroupBy(e=>e.Name+e.Arguments.GetRawText()).Select(g=>g.Last());
 
     static string Result(string name,JsonNode data,DateTime? now)
@@ -309,11 +281,14 @@ static partial class ToolAnswer
         foreach(var d in Items(data,"devices"))
         {
             lines.AddRange(Items(d,"unusual").Select(f=>$"{d["device"]} stood out {Between(f)}: {List(Items(f,"readings").Select(Stood))}."+(Items(f,"readings").Any(r=>$"{r["direction"]}"=="did not move") ? " A value that does not move can mean a stuck sensor." : "")));
+            if(Value(d["moreUnusual"]) is { } more) lines.Add($"{d["device"]} stood out {Plural((int)more,"more time")}.");
+            if(d["tooLittleRecorded"] is not null) lines.Add($"Readings of {d["device"]} exist for only {d["coveragePercent"]}% of that time, which is too little to call it normal.");
+            lines.AddRange(Items(d,"stopped").Where(s=>$"{s["everyWeek"]}"=="false").Select(s=>$"{d["device"]} was stopped {Between(s)}, which is not a usual time for it to stop."));
             lines.AddRange(Items(d,"missing").Select(g=>$"There are no readings of {d["device"]} {Between(g)}."));
-            if(Items(d,"notJudged").Length>0) lines.Add($"I cannot judge the {List(Items(d,"notJudged").Select(Words))} of {d["device"]}, because there are too few similar times to compare with."+string.Concat(Items(d,"metrics").Where(m=>Value(m["weekBefore"]) is not null).Select(m=>$" The average {Words(m["metric"])} was {With(m["average"],m["unit"])}, and {With(m["weekBefore"],m["unit"])} in the week before.")));
+            if(Items(d,"notJudged").Length>0) lines.Add($"I cannot judge the {List(Items(d,"notJudged").Select(Words))} of {d["device"]}, because {(d["whyNotJudged"] is { } why ? why : "there are too few similar times to compare with")}."+string.Concat(Items(d,"metrics").Where(m=>Value(m["weekBefore"]) is not null).Select(m=>$" The average {Words(m["metric"])} was {With(m["average"],m["unit"])}, and {With(m["weekBefore"],m["unit"])} in the week before.")));
         }
         if(Items(data,"nothingUnusual") is {Length:>0} quiet) lines.Add($"I found nothing unusual for {List(quiet.Select(d=>$"{d}"))} {when}.");
-        if(Items(data,"nothingRecorded").Length>0) lines.Add("For part of that time nothing was recorded at all, so I cannot say what happened then.");
+        if(Items(data,"nothingRecorded").Length>0) lines.Add($"For part of that time nothing was recorded at all, so I cannot say what happened then.{(data["recordedPercent"] is { } share ? $" Only {share}% of it was recorded." : "")}");
         var devices=Items(data,"devices").Where(d=>Items(d,"metrics").Length>0).ToArray();
         if(devices.Length>1)
             foreach(var group in devices.SelectMany(d=>Items(d,"metrics").Select(m=>(Device:$"{d["device"]}",Row:m))).GroupBy(x=>$"{x.Row["metric"]}").Where(g=>g.Count()==devices.Length))
@@ -416,13 +391,13 @@ static partial class ToolAnswer
             case "get_device_status": return $"I checked every device at {Moment(data["observedUtc"])}.";
             case "get_latest_readings":
                 var times=Items(data,"readings").Select(r=>r["time"]).Where(t=>Time(t) is not null).OrderBy(Time).ToArray();
-                return "I read the latest live readings"+(times.Length>0 ? $". The newest is from {Moment(times[^1])}" : "")+".";
-            case "get_metric_summary": return $"I read {Subject(data["device"],data["metric"])} {Period(data["window"])} ({Source(data["window"]?["origin"])}):\n- {Figures(data,unit)}";
-            case "get_metric_history": return $"I read {Plural(Items(data,"observations").Length,"single reading")} of {Subject(data["device"],data["metric"])} {Period(data["window"])} ({Source(data["window"]?["origin"])}).";
+                return "I read the latest readings"+(times.Length>0 ? $". The newest is from {Moment(times[^1])}" : "")+".";
+            case "get_metric_summary": return $"I read {Subject(data["device"],data["metric"])} {Period(data["window"])}:\n- {Figures(data,unit)}";
+            case "get_metric_history": return $"I read {Plural(Items(data,"observations").Length,"single reading")} of {Subject(data["device"],data["metric"])} {Period(data["window"])}.";
             case "compare_devices":
-                return $"I compared the devices {Period(data["window"])} ({Source(data["window"]?["origin"])}):\n"+string.Join('\n',Items(data,"results").Select(r=>$"- {r["device"]}, {Words(r["metric"])}: {Figures(r,r["unit"])}"));
+                return $"I compared the devices {Period(data["window"])}:\n"+string.Join('\n',Items(data,"results").Select(r=>$"- {r["device"]}, {Words(r["metric"])}: {Figures(r,r["unit"])}"));
             case "compare_periods":
-                var text=$"I compared {Subject(data["device"],data["metric"])} in two periods:"+string.Concat(new[] {data["first"]!,data["second"]!}.Select(p=>$"\n- {Capital(Period(p))} ({Source(p["source"])}): {Figures(p,unit)}"));
+                var text=$"I compared {Subject(data["device"],data["metric"])} in two periods:"+string.Concat(new[] {data["first"]!,data["second"]!}.Select(p=>$"\n- {Capital(Period(p))}: {Figures(p,unit)}"));
                 if(data["sameLoad"] is { } same && Value(same["firstAverage"]) is not null)
                     text+=$"\n- At the same workload: {With(same["firstAverage"],unit)}, then {With(same["secondAverage"],unit)}";
                 if(data["influence"] is { } i)
@@ -436,21 +411,21 @@ static partial class ToolAnswer
                 }
                 return text;
             case "get_trend":
-                return $"I read the average of {Subject(data["device"],data["metric"])} per {data["bucket"]} {Period(data["window"])} ({Source(data["source"])}):\n"+
+                return $"I read the average of {Subject(data["device"],data["metric"])} per {data["bucket"]} {Period(data["window"])}:\n"+
                     string.Join('\n',Items(data,"points").Select(p=>$"- {Bucket(p["start"])}: {With(p["average"],unit)}"));
             case "correlate_metrics":
-                return $"I compared {Plural((int)(Value(data["alignedSamples"]) ?? 0),"pair")} of readings of {Subject(data["device"],data["metric"])} and {Subject(data["influenceDevice"],data["influenceMetric"])} {Period(data["window"])} ({Source(data["source"])})."+
+                return $"I compared {Plural((int)(Value(data["alignedSamples"]) ?? 0),"pair")} of readings of {Subject(data["device"],data["metric"])} and {Subject(data["influenceDevice"],data["influenceMetric"])} {Period(data["window"])}."+
                     (Value(data["correlation"]) is { } c ? $"\n- How closely they move together, from 0 (not at all) to 1 (exactly): {Number(Math.Abs(Math.Round(c,2)))}"+(c<0 ? ", in opposite directions" : "") : "")+
                     (Value(data["withLoadConstant"]?["correlation"]) is { } k ? $"\n- The same at a constant workload: {Number(Math.Abs(Math.Round(k,2)))}"+(k<0 ? ", in opposite directions" : "") : "");
             case "review_period":
-                return $"I compared every measurement of {List(Items(data,"reviewed").Select(d=>$"{d}"))} {Period(data["window"])} with what is usual at the same workload and weather in the rest of the past year ({Source(data["window"]?["origin"])})."+
+                return $"I compared every measurement of {List(Items(data,"reviewed").Select(d=>$"{d}"))} {Period(data["window"])} with what is usual at the same workload and weather in the rest of the past year."+
                     string.Concat(Items(data,"devices").SelectMany(d=>Items(d,"metrics").Select(m=>$"\n- {d["device"]}, {Words(m["metric"])}: average {With(m["average"],m["unit"])}"+(Value(m["usual"]) is null ? "" : $", usual {With(m["usual"],m["unit"])}")+(Value(m["atSameWorkload"]) is null ? "" : $", {With(m["atSameWorkload"],m["unit"])} when both worked equally hard"))))+
                     string.Concat(Items(data,"devices").SelectMany(d=>Items(d,"unusual").Select(f=>$"\n- {d["device"]}, {Between(f)}: {List(Items(f,"readings").Select(Stood))}")))+
                     (Items(data,"incidents").Length is >0 and var reports ? $"\n- I also read {Plural(reports,"incident report")} from that time." : "");
             case "calculate":
-                return $"I let the database calculate this from {Covered(data)} {Period(data["window"])} ({Source(data["window"]?["origin"])}).{Used(data)}\n"+(data["note"] is not null ? "- No reading matched" : string.Join('\n',Rows(data).Take(12).Select(r=>"- "+r))+(Rows(data).Length>12 ? "\n- …" : ""))+
+                return $"I let the database calculate this from {Covered(data)} {Period(data["window"])}.{Used(data)}\n"+(data["note"] is not null ? "- No reading matched" : string.Join('\n',Rows(data).Take(12).Select(r=>"- "+r))+(Rows(data).Length>12 ? "\n- …" : ""))+
                     (Gaps(data) ? $"\n{Short(Math.Max(0,100-Value(data["coveragePercent"])!.Value))}% of the readings are missing." : "");
-            case "search_incidents": return $"I searched the incident reports and found {Value(data["matchingIncidents"]) ?? Items(data,"incidents").Length:0}. Older ones are fictional examples.";
+            case "search_incidents": return $"I searched the incident reports and found {Value(data["matchingIncidents"]) ?? Items(data,"incidents").Length:0}.";
             case "search_documents":
                 var passages=Items(data,"results");
                 return passages.Length==0 ? "I searched the equipment documents and found nothing that matches." : "I searched the equipment documents and read:\n"+string.Join('\n',passages.Select(p=>"- "+Document(p)).Distinct());

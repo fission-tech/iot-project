@@ -6,22 +6,21 @@ function startDeviceIncidents(){
 
   function card(row){
     const article=element('article','');
-    const generated=row.origin==='generated';
     const state=!row.recoveredUtc?'Open':row.closure?'Closed. '+row.closure:'Recovered';
     const title=element('h3',(row.device==='lab-gw'?'Gateway':row.device)+' · Incident '+row.id+' · '+state);
     article.append(title,element('p','Detected '+new Date(row.startedUtc).toLocaleString()+(row.recoveredUtc?' · ended '+new Date(row.recoveredUtc).toLocaleString():'')+
       (row.acknowledgedUtc?' · acknowledged '+new Date(row.acknowledgedUtc).toLocaleString():'')));
     const pattern=element('p','');
-    if(!generated)pattern.append(element('span',row.severity,'badge '+row.severity));
+    pattern.append(element('span',row.severity,'badge '+row.severity));
     pattern.append(element('span',row.pattern));
     article.append(pattern);
-    article.append(element('p',generated?'Fictional past incident':row.modelDraft?'Model draft':'Evidence report'),element('p',row.report,'body'));
+    article.append(element('p',row.modelDraft?'Model draft':'Evidence report'),element('p',row.report,'body'));
     if(row.modelDraft&&row.evidence.finding)article.append(element('p','Trigger. '+row.evidence.finding));
     if(row.related.length)article.append(element('p','Related triggers. '+row.related.map(r=>r.name+' since '+new Date(r.fromUtc).toLocaleString()+(r.toUtc?' until '+new Date(r.toUtc).toLocaleString():'')+' ('+r.finding+')').join(' ')));
     if(row.investigation==='pending')article.append(element('p',row.attempts?'Investigation failed '+row.attempts+
       (row.attempts===1?' time':' times')+'. Next try '+new Date(row.nextAttemptUtc).toLocaleString()+'.':'Investigation in progress.'));
     if(row.investigation==='failed')article.append(element('p','Investigation failed after '+row.attempts+' tries. Review the measurements directly.'));
-    const guide=element('a','Simulated troubleshooting guide');
+    const guide=element('a','Troubleshooting guide');
     guide.href='/guides/'+encodeURIComponent(row.device.toLowerCase());
     guide.target='_blank';
     guide.rel='noopener';
@@ -34,7 +33,7 @@ function startDeviceIncidents(){
       });
       return new Date(sample.time).toLocaleString()+': '+values.join(' · ');
     });
-    facts.append(element('summary',generated?'Generated measurements':'Live measurements'),element('pre',measurements.join('\n')||'No readings.'));
+    facts.append(element('summary','Measurements'),element('pre',measurements.join('\n')||'No readings.'));
     if(row.evidence.previousReviews.length){
       const ids=row.evidence.previousReviews.map(review=>'#'+review.id).join(', ');
       facts.append(element('p','Prior reviews available for this draft: '+ids));

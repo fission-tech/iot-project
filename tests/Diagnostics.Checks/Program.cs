@@ -3,6 +3,7 @@ using Diagnostics.Lab;
 // Offline checks. No Docker, database or real model.
 if(args is ["--scorecard",..var starts]) { Scorecard.Run(starts); return; }
 if(args is ["--documents"]) { await DocumentChecks.Database(); return; }
+if(args is ["--history"]) { await HistoryChecks.Run(); return; }
 if(args is ["--periods"]) { PeriodChecks.Print(); return; }
 var directory=Directory.CreateTempSubdirectory("diagnostics-checks-").FullName;
 try

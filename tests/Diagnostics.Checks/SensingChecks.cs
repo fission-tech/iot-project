@@ -121,8 +121,8 @@ static class SensingChecks
         That(fault.For("Temperature",new(Start,50,true,0)).Range is { Median:30,Days:21 },"Temperature is compared by weather");
         (DateTime,DateTime)[] incident=[(Start,Start.AddDays(1))];
         Sample[] Days(double flow)=>Enumerable.Range(0,30*24).Select(h=>new Sample(Start.AddHours(h-15*24),new() {["Load"]=50,["Flow"]=h>=15*24 && h<=16*24 ? 10 : flow})).ToArray();
-        var combined=UsualRanges.Combine(Device("Pump-01"),Days(40),Days(45)[..48],_=>15,_=>15,incident).For("Flow",new(Start,50,true,15)).Range!;
-        That(combined.Snapshots==30*24-25 && combined.Median==40,"Incidents are left out, and live readings replace generated ones of the same time: "+combined);
+        var undisturbed=new UsualRange(Device("Pump-01"),Days(40).Where(s=>!UsualRanges.Disturbed(incident,s.Time)).ToArray(),_=>15).For("Flow",new(Start,50,true,15)).Range!;
+        That(undisturbed.Snapshots==30*24-25 && undisturbed.Median==40,"Incidents are left out: "+undisturbed);
         That(TriggerRules.Fresh(Series(3,_=>[("Flow",1)]),Start.AddSeconds(42),10) && !TriggerRules.Fresh(Series(3,_=>[("Flow",1)]),Start.AddSeconds(43),10) && !TriggerRules.Fresh([],Start,10),"Readings older than two polls are not judged");
         var hot=Judge(Expected(55,39),55,39);
         That(hot.State==FaultState.Unknown && hot.Status.StartsWith("Too little comparable history"),"Weather beyond all history is not judged: "+hot.Status);

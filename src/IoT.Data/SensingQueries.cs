@@ -3,7 +3,7 @@ using Npgsql;
 
 namespace IoT.Data;
 
-// Read-only queries for triggers, outage checks and the scout. No simulation fault labels.
+// Read-only queries for triggers, outage checks and the scout. No injected fault labels.
 public sealed class SensingQueries(HttpClient registry,string database)
 {
     async Task<List<T>> Read<T>(string sql,int timeout,Func<NpgsqlDataReader,T> row,CancellationToken ct,params object[] values)
@@ -33,8 +33,9 @@ public sealed class SensingQueries(HttpClient registry,string database)
     }
 
     // Averages of good readings in fixed steps. Booleans become the fraction of time they were true.
+    // Monitoring looks at the raw readings. What is usual comes from the history.
     public async Task<TelemetryQueries.DeviceObservation[]> Averages(TelemetryQueries.Device device,DateTime from,DateTime to,
-        int stepSeconds,CancellationToken ct,string origin="mqtt")
+        int stepSeconds,CancellationToken ct,bool history=false)
     {
         var names=device.Metrics.ToDictionary(m=>m.Id,m=>m.Name);
         List<(DateTime Time,string Metric,double Value)> rows;
@@ -42,15 +43,14 @@ public sealed class SensingQueries(HttpClient registry,string database)
         {
             rows=await Read($"""
                 SELECT date_bin($6,r.time,$4),c.registry_id,avg(r.value)
-                FROM {(origin==TelemetryQueries.HistoryOrigin ? "simulated_history" : "readings")} r JOIN metric_catalog c USING(node,device,metric)
+                FROM {TelemetryQueries.Readings(new(from,to,!history))} r JOIN metric_catalog c USING(node,device,metric)
                 WHERE r.node=$1 AND r.device=$2 AND c.registry_id=ANY($3) AND r.time>=$4 AND r.time<$5 AND r.quality='good'
                   AND r.value NOT IN ('NaN'::float8,'Infinity'::float8,'-Infinity'::float8)
-                  {(origin==TelemetryQueries.HistoryOrigin ? "" : "AND r.origin='mqtt'")}
                 GROUP BY 1,2 ORDER BY 1
                 """,30,r=>(r.GetDateTime(0),r.GetString(1),r.GetDouble(2)),ct,
                 TelemetryQueries.Node,device.Id,names.Keys.ToArray(),from,to,TimeSpan.FromSeconds(stepSeconds));
         }
-        catch(PostgresException e) when(e.SqlState==PostgresErrorCodes.UndefinedTable && origin==TelemetryQueries.HistoryOrigin) { return []; }
+        catch(PostgresException e) when(e.SqlState==PostgresErrorCodes.UndefinedTable && history) { return []; }
         return rows.GroupBy(r=>r.Time).Select(g=>new TelemetryQueries.DeviceObservation(g.Key,g.ToDictionary(r=>names[r.Metric],r=>(double?)r.Value))).ToArray();
     }
 

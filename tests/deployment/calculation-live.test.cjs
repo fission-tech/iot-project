@@ -1,4 +1,4 @@
-// 30 calculation questions with answers worked out separately from the practice year of scripts/Seed-LabHistory.ps1, in the UTC+5 timezone.
+// 30 calculation questions with answers worked out separately from the first year of the history, in the UTC+5 timezone.
 //   node calculation-live.test.cjs queries   runs a correct query for each through the calculate tool, without a model. Needs IOT_DATA_CONNECTION and a built server.
 //   node calculation-live.test.cjs           asks the running assistant. IOT_QUESTION_PAUSE_MS=60000 stays within a free cloud quota, IOT_QUESTIONS=1-10 asks some of them.
 // The three questions without an answer pass only if the text says that something is missing.
@@ -20,14 +20,14 @@ async function queries(){
   await call('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'check',version:'1'}});send({method:'notifications/initialized'});
   let wrong=0,count=0;
   for(const {question,query} of questions.filter(q=>q.query)){
-   const reply=await call('tools/call',{name:'calculate',arguments:{sql:query.sql,devices:query.devices,metrics:query.metrics,fromUtc:iso(query.from),toUtc:iso(query.to),origin:query.origin||'history'}});
+   const reply=await call('tools/call',{name:'calculate',arguments:{sql:query.sql,devices:query.devices,metrics:query.metrics,fromUtc:iso(query.from),toUtc:iso(query.to)}});
    const value=JSON.parse(reply.result.content[0].text).rows?.[0]?.[0];count++;
    if(typeof query.result==='number'?!close(value,query.result):value!==query.result){wrong++;console.error('WRONG '+question+'\n  '+reply.result.content[0].text)}
   }
   const reviews=questions.filter(q=>q.review);
   // A review reads the whole year, so four run at the same time.
   await Promise.all([0,1,2,3].map(async n=>{for(const {question,review,finds} of reviews.filter((_,i)=>i%4===n)){
-   const reply=await call('tools/call',{name:'review_period',arguments:{fromUtc:iso(review.from),toUtc:iso(review.to),devices:review.devices,origin:'history'}});
+   const reply=await call('tools/call',{name:'review_period',arguments:{fromUtc:iso(review.from),toUtc:iso(review.to),devices:review.devices}});
    const text=reply.result.content[0].text;count++;
    if(finds.some(f=>!new RegExp(f).test(text))||text.length>4500){wrong++;console.error('WRONG '+question+' ('+text.length+' characters)\n  '+text)}
   }}));

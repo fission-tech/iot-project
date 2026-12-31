@@ -17,23 +17,11 @@ public sealed class AnalysisQueries(TelemetryQueries data,string database)
     static TimeSpan Span(Row[] rows)=>rows.Length==0 ? TimeSpan.Zero : TimeSpan.FromSeconds(rows[^1].Time-rows[0].Time);
     // Weighted by samples, so a slot with one reading does not count as much as a full one.
     static double? Mean(Row[] rows,Func<Row,double?> value)=>rows.Length==0 ? null : rows.Sum(r=>value(r)*r.Samples)/rows.Sum(r=>r.Samples);
-    static string Source(string origin)=>origin switch {
-        "mqtt"=>"live (mqtt)",TelemetryQueries.HistoryOrigin=>"generated history",_=>"generated seed" };
     static double? Round(double? value)=>value is not { } v ? null : Math.Abs(v)>=1 || v==0 ? Math.Round(v,2) :
         Math.Round(v,Math.Min(15,2-(int)Math.Floor(Math.Log10(Math.Abs(v)))));
 
-    // History has 15-minute snapshots. Live readings use one-minute slots because devices are polled milliseconds apart.
-    static int SlotSeconds(Device d,string origin)=>origin==TelemetryQueries.HistoryOrigin ?
-        TelemetryQueries.HistoryIntervalSeconds : Math.Max(60,d.PollIntervalSeconds);
-
-    static async Task<NpgsqlDataReader> Execute(NpgsqlCommand cmd,string origin,CancellationToken ct)
-    {
-        try { return await cmd.ExecuteReaderAsync(ct); }
-        catch(PostgresException e) when(e.SqlState==PostgresErrorCodes.UndefinedTable && origin==TelemetryQueries.HistoryOrigin)
-        { throw new ArgumentException("No generated history. Run scripts/Seed-LabHistory.ps1 first."); }
-    }
-    static string Readings(string origin)=>origin==TelemetryQueries.HistoryOrigin ?
-        "(SELECT *,'history' AS origin FROM simulated_history)" : "readings";
+    // A closer look uses one-minute slots because devices are polled milliseconds apart.
+    static int SlotSeconds(Device d,Window window)=>window.Close ? Math.Max(60,d.PollIntervalSeconds) : TelemetryQueries.HistoryIntervalSeconds;
     const string Valid="r.quality='good' AND r.value IS NOT NULL AND r.value NOT IN ('NaN'::float8,'Infinity'::float8,'-Infinity'::float8)";
 
     async Task<Row[]> Aligned(Device d,Metric m,Device? other,Metric? influence,Window window,CancellationToken ct)
@@ -53,7 +41,7 @@ public sealed class AnalysisQueries(TelemetryQueries data,string database)
         int load=Add(loadDevice,"Load");
         var running=new[] {Add(d,"Running"),other?.Id==d.Id ? -1 : Add(other,"Running")}.Where(i=>i>=0).ToArray();
         var rows=new List<Row>();
-        await foreach(var (slot,values,samples) in Slots(series.ToArray(),window,SlotSeconds(d,window.Origin),ct))
+        await foreach(var (slot,values,samples) in Slots(series.ToArray(),window,SlotSeconds(d,window),ct))
             if(values[0] is { } value && (x<0 || values[x].HasValue) && (load<0 || values[load].HasValue) && running.All(i=>values[i]>=1))
                 rows.Add(new(value,load<0 ? null : values[load],x<0 ? null : values[x],samples,slot));
         return rows.ToArray();
@@ -64,21 +52,20 @@ public sealed class AnalysisQueries(TelemetryQueries data,string database)
         await using var db=new NpgsqlConnection(database);
         await db.OpenAsync(ct);
         await using var cmd=new NpgsqlCommand($"""
-            SELECT floor(extract(epoch FROM r.time)/$7)::bigint AS slot,s.n,avg(r.value),count(*)
+            SELECT floor(extract(epoch FROM r.time)/$6)::bigint AS slot,s.n,avg(r.value),count(*)
             FROM unnest($2::text[],$3::text[]) WITH ORDINALITY AS s(device,registry_id,n)
             JOIN metric_catalog c ON c.node=$1 AND c.device=s.device AND c.registry_id=s.registry_id
-            JOIN {Readings(window.Origin)} r ON r.node=c.node AND r.device=c.device AND r.metric=c.metric
-            WHERE r.origin=$4 AND r.time>=$5 AND r.time<$6 AND {Valid}
+            JOIN {TelemetryQueries.Readings(window)} r ON r.node=c.node AND r.device=c.device AND r.metric=c.metric
+            WHERE r.time>=$4 AND r.time<$5 AND {Valid}
             GROUP BY 1,2 ORDER BY 1
             """,db) {CommandTimeout=15};
         cmd.Parameters.AddWithValue(TelemetryQueries.Node);
         cmd.Parameters.AddWithValue(series.Select(s=>s.Device.Id).ToArray());
         cmd.Parameters.AddWithValue(series.Select(s=>s.Metric.Id).ToArray());
-        cmd.Parameters.AddWithValue(window.Origin);
         cmd.Parameters.AddWithValue(window.FromUtc);
         cmd.Parameters.AddWithValue(window.ToUtc);
         cmd.Parameters.AddWithValue(seconds);
-        await using var reader=await Execute(cmd,window.Origin,ct);
+        await using var reader=await TelemetryQueries.Execute(cmd,ct);
         long? slot=null;
         var values=new double?[series.Length];
         long samples=0;
@@ -113,7 +100,7 @@ public sealed class AnalysisQueries(TelemetryQueries data,string database)
         var running=new[] {Add(d,"Running"),Add(other,"Running")}.Where(i=>i>=0).ToArray();
         var needed=new[] {0,1,own,theirs,air}.Where(i=>i>=0).Distinct().ToArray();
         var rows=new List<double?[]>();
-        await foreach(var (_,values,_) in Slots(series.ToArray(),window,SlotSeconds(d,window.Origin),ct))
+        await foreach(var (_,values,_) in Slots(series.ToArray(),window,SlotSeconds(d,window),ct))
             if(needed.All(i=>values[i].HasValue) && running.All(i=>values[i]>=1)) rows.Add(values);
         double[] Column(int i,int power=1)=>rows.Select(r=>Math.Pow(r[i]!.Value,power)).ToArray();
         // One of the two can be a workload itself.
@@ -140,7 +127,7 @@ public sealed class AnalysisQueries(TelemetryQueries data,string database)
         string? influenceDevice,string? influenceMetric,CancellationToken ct)
     {
         if(influenceDevice is null != influenceMetric is null) throw new ArgumentException("Give both influenceDevice and influenceMetric, or neither.");
-        // A period against itself, for example live against generated, is no change over time.
+        // A period against itself is no change over time.
         if(first.FromUtc<second.ToUtc && second.FromUtc<first.ToUtc && (first.FromUtc-second.FromUtc).Duration()<TimeSpan.FromHours(1) && (first.ToUtc-second.ToUtc).Duration()<TimeSpan.FromHours(1) && first.ToUtc-first.FromUtc>TimeSpan.FromHours(2))
             throw new ArgumentException("Both periods are the same. Use compare_devices to compare devices in one period.");
         var (d,m)=await Find(device,metric,ct);
@@ -153,7 +140,6 @@ public sealed class AnalysisQueries(TelemetryQueries data,string database)
         var difference=two.Average-one.Average;
         var hasLoad=LoadDevice(d,m,null,null) is not null && influence?.Metric.Name!="Load";
         var notes=new List<string>();
-        if(first.Origin!=second.Origin) notes.Add($"The first period is {Source(first.Origin)} and the second is {Source(second.Origin)}.");
         foreach(var (name,w,s) in new[] {("first",first,one),("second",second,two)})
         {
             if(w.ToUtc-w.FromUtc<TimeSpan.FromDays(1)) notes.Add($"The {name} period is shorter than a day, so daily cycles do not average out.");
@@ -176,7 +162,7 @@ public sealed class AnalysisQueries(TelemetryQueries data,string database)
         Say($"At the same load, {m.Name}",matched?.Difference,Points(m.Unit));
         Say("Load",loadDifference,"percentage points",cause?.FromLoad);
         if(influence is { } o) Say($"{o.Device.Id} {o.Metric.Name}",cause?.Difference,Points(o.Metric.Unit),cause?.FromInfluence);
-        object Period(TelemetryQueries.Summary s,Row[] rows)=>new {fromUtc=s.Window.FromUtc,toUtc=s.Window.ToUtc,source=Source(s.Window.Origin),
+        object Period(TelemetryQueries.Summary s,Row[] rows)=>new {fromUtc=s.Window.FromUtc,toUtc=s.Window.ToUtc,
             average=Round(s.Average),minimum=s.Minimum,maximum=s.Maximum,validSamples=s.ValidSamples,coveragePercent=s.CoveragePercent,
             loadAverage=hasLoad ? Round(Mean(rows,r=>r.Load)) : null};
         return new {device=d.Id,metric=m.Name,unit=m.Unit,summary,first=Period(one,a),second=Period(two,b),
@@ -210,7 +196,7 @@ public sealed class AnalysisQueries(TelemetryQueries data,string database)
     static Cause? Explain(Row[] a,Row[] b,Device device,Metric influence,Metric metric,List<string> notes)
     {
         if(a.Length==0 || b.Length==0) { notes.Add("One period has no aligned readings for the influence."); return null; }
-        // By length in time. Live slots are shorter than history slots, so their number says little.
+        // By length in time. A closer look has shorter slots, so their number says little.
         var fitted=Span(a)>=Span(b) ? a : b;
         var other=fitted==a ? b : a;
         double first=Mean(a,r=>r.Influence)!.Value,second=Mean(b,r=>r.Influence)!.Value;
@@ -247,14 +233,14 @@ public sealed class AnalysisQueries(TelemetryQueries data,string database)
         // Buckets start at the window's own start, so local-midnight windows give local days. The null bucket covers every sample.
         await using var cmd=new NpgsqlCommand($"""
             SELECT bucket,count(*),avg(value),regr_slope(value,day),regr_r2(value,day),min(time),max(time) FROM (
-                SELECT r.time,r.value,(extract(epoch FROM r.time-$5)/86400)::float8 AS day,floor(extract(epoch FROM r.time-$5)/$7)::int AS bucket
-                FROM {Readings(window.Origin)} r JOIN metric_catalog c USING(node,device,metric)
-                WHERE r.node=$1 AND r.device=$2 AND c.registry_id=$3 AND r.origin=$4 AND r.time>=$5 AND r.time<$6 AND {Valid}
+                SELECT r.time,r.value,(extract(epoch FROM r.time-$4)/86400)::float8 AS day,floor(extract(epoch FROM r.time-$4)/$6)::int AS bucket
+                FROM {TelemetryQueries.Readings(window)} r JOIN metric_catalog c USING(node,device,metric)
+                WHERE r.node=$1 AND r.device=$2 AND c.registry_id=$3 AND r.time>=$4 AND r.time<$5 AND {Valid}
             ) samples GROUP BY GROUPING SETS((bucket),()) ORDER BY bucket NULLS LAST
             """,db) {CommandTimeout=15};
-        foreach(var value in new object[] {TelemetryQueries.Node,d.Id,m.Id,window.Origin,window.FromUtc,window.ToUtc,size.TotalSeconds})
+        foreach(var value in new object[] {TelemetryQueries.Node,d.Id,m.Id,window.FromUtc,window.ToUtc,size.TotalSeconds})
             cmd.Parameters.AddWithValue(value);
-        await using var rows=await Execute(cmd,window.Origin,ct);
+        await using var rows=await TelemetryQueries.Execute(cmd,ct);
         var points=new List<object>();
         double? slope=null,fit=null;
         DateTime? firstTime=null,lastTime=null;
@@ -276,12 +262,14 @@ public sealed class AnalysisQueries(TelemetryQueries data,string database)
         var observed=lastTime-firstTime ?? TimeSpan.Zero;
         bool partial=samples>0 && observed<length/2;
         if(partial) slope=fit=null;
-        return new {device=d.Id,metric=m.Name,unit=m.Unit,window,source=Source(window.Origin),firstTime,lastTime,bucket,points,emptyBuckets=buckets-points.Count,validSamples=samples,
+        return new {device=d.Id,metric=m.Name,unit=m.Unit,window,firstTime,lastTime,bucket,points,emptyBuckets=buckets-points.Count,validSamples=samples,
             slopePerDay=Round(slope),rSquared=Round(fit),fittedChange=Round(slope*observed.TotalDays),
             note=(partial ? $"Readings cover only {Round(100*observed/length)}% of this period, too little for a trend. " : "")+(length<TimeSpan.FromDays(3) ? "Short window: the daily cycle can dominate the slope. " : "")+
                 "Straight-line slope over all samples. An rSquared near 0 means no steady trend. Load, weather and season can cause a trend."};
     }
 
+    // Not a proof that there is no effect, only that these readings show none.
+    public const string Unproven="These readings do not show that one affects the other.";
     public async Task<object> Correlate(string device,string metric,string influenceDevice,string influenceMetric,Window window,CancellationToken ct)
     {
         var (d,m)=await Find(device,metric,ct);
@@ -291,16 +279,18 @@ public sealed class AnalysisQueries(TelemetryQueries data,string database)
         var fit=Regression.Fit(rows.Select(r=>(r.Value,r.Influence!.Value,r.Load)).ToArray());
         var load=LoadDevice(d,m,other,influence);
         var span=Span(rows);
-        var covered=100*rows.Length*(double)SlotSeconds(d,window.Origin)/(window.ToUtc-window.FromUtc).TotalSeconds;
+        var covered=100*rows.Length*(double)SlotSeconds(d,window)/(window.ToUtc-window.FromUtc).TotalSeconds;
         bool apart=d.Id!=other.Id && m.Name!="OutdoorTemperature" && influence.Name!="OutdoorTemperature";
-        (bool? remains,string[] own)=apart && Math.Abs(fit?.Correlation ?? 0)>=0.3 && span>=ShortestFit ? await Shared(d,m,other,influence,window,ct) : (null,[]);
+        // Two workloads have nothing else to be compared at.
+        bool workloads=m.Name=="Load" && influence.Name=="Load";
+        (bool? remains,string[] own)=apart && !workloads && Math.Abs(fit?.Correlation ?? 0)>=0.3 && span>=ShortestFit ? await Shared(d,m,other,influence,window,ct) : (null,[]);
         var shared=remains switch {true=>"a link remains",false=>"nothing remains",_=>null};
         return new {device=d.Id,metric=m.Name,unit=m.Unit,influenceDevice=other.Id,influenceMetric=influence.Name,influenceUnit=influence.Unit,
-            window,source=Source(window.Origin),slotMinutes=SlotSeconds(d,window.Origin)/60d,alignedSamples=rows.Length,coveragePercent=Round(Math.Min(100,covered)),
+            window,slotMinutes=SlotSeconds(d,window)/60d,alignedSamples=rows.Length,coveragePercent=Round(Math.Min(100,covered)),
             correlation=Round(fit?.Correlation),slope=Round(fit?.Slope),
             // In words, because the model has to explain it to someone who is not technical.
-            betweenDevices=!apart ? null : shared switch {
-                "nothing remains"=>"They only move together because both devices work hard at similar times and share the weather. Once each device's own workload and the weather are taken into account, no link remains. Nothing suggests that one affects the other.",
+            betweenDevices=!apart ? null : workloads && Math.Abs(fit?.Correlation ?? 0)>=0.3 ? $"Both devices are busy at similar times. {Unproven}" : shared switch {
+                "nothing remains"=>"They only move together because both devices work hard at similar times and share the weather. Once each device's own workload and the weather are taken into account, hardly any link is left. "+Unproven,
                 "a link remains"=>"A link remains even after each device's own workload and the weather are taken into account. The reason is not known.",
                 _=>Math.Abs(fit?.Correlation ?? 0)<0.3 ? "They do not clearly move together." : "It is not known whether this is more than similar working hours and the same weather." },
             shared,ownWorkload=own.Length==0 ? null : own,

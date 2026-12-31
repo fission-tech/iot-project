@@ -5,7 +5,7 @@ using System.Text.Json;
 var builder = WebApplication.CreateBuilder(args);
 var config = builder.Configuration;
 using var modelHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromMinutes(4) };
-var model = args.Contains("--evaluate") || args.Contains("--seed-local") ? null : new ChatModel(modelHttp,config);
+var model = args.Contains("--evaluate") || args.Contains("--fill-history") ? null : new ChatModel(modelHttp,config);
 var cloud = model?.IsCloud == true;
 var url = config["Lab:Url"] ?? "http://127.0.0.1:5400";
 builder.WebHost.UseUrls(url);
@@ -20,7 +20,7 @@ LabStore IncidentStore()
     incidentStore.InitializeIncidents();
     return incidentStore;
 }
-if(args.Contains("--seed-local")) { await SeedHistory.Run(config,IncidentStore()); return; }
+if(args.Contains("--fill-history")) { await HistoryFill.FromConfig(config,IncidentStore()); return; }
 var seed = config.GetValue("Lab:Seed",7261);
 var local = config.GetValue<bool>("Lab:LocalTelemetry");
 var trials = local ? Array.Empty<Trial>() : Simulation.Generate(seed).ToArray();

@@ -1,14 +1,11 @@
-using System.Text.Json;
 using IoT.Data;
-using Npgsql;
-using NpgsqlTypes;
 
 namespace Diagnostics.Lab;
 
-// A repeatable fictional year: the live equipment model run at its normal 10-second step and recorded every 15 minutes.
+// Repeatable readings for the time that the gateway did not capture: the live equipment model run at its normal 10-second step and
+// recorded every 15 minutes. The first year has faults. HistoryFill stores what is missing.
 static class YearHistory
 {
-    const string Run="year-v1";
     static readonly TimeSpan Interval=TimeSpan.FromSeconds(TelemetryQueries.HistoryIntervalSeconds);
 
     public record Report(string Pattern,double DetectedAfterHours,string Text,string Decision,string Note);
@@ -103,76 +100,8 @@ static class YearHistory
         }
     }
 
-    // Creates the year once. Running it again only adds the time since the last run.
-    public static async Task Seed(NpgsqlConnection db,IReadOnlyDictionary<(string Device,string Metric),string> metricIds,LabStore incidents)
-    {
-        await using var tx=await db.BeginTransactionAsync();
-        async Task<object?> Sql(string sql,params object[] values)
-        {
-            await using var cmd=new NpgsqlCommand(sql,db,tx);
-            foreach(var value in values) cmd.Parameters.AddWithValue(value);
-            return await cmd.ExecuteScalarAsync();
-        }
-        await Sql("""
-            CREATE TABLE IF NOT EXISTS simulated_history(
-                time timestamptz NOT NULL, node text NOT NULL, device text NOT NULL, metric text NOT NULL,
-                value double precision, quality text NOT NULL DEFAULT 'good', received_at timestamptz NOT NULL DEFAULT now(),
-                PRIMARY KEY(node,device,metric,time));
-            CREATE TABLE IF NOT EXISTS simulation_private.faults(
-                run text, device text, scenario text, started timestamptz, ended timestamptz, severity double precision,
-                gradual boolean, cause text, reported boolean, PRIMARY KEY(run,device,started));
-            DO $$ BEGIN
-                IF EXISTS (SELECT FROM pg_roles WHERE rolname='grafana_reader') THEN
-                    GRANT SELECT ON simulated_history TO grafana_reader;
-                END IF;
-            END $$;
-            """);
-        var identity=JsonSerializer.Serialize(metricIds.OrderBy(x=>x.Key.Device).ThenBy(x=>x.Key.Metric).Select(x=>new {device=x.Key.Device,metric=x.Key.Metric,id=x.Value}));
-        await Sql("INSERT INTO simulation_private.seed_runs VALUES($1,date_trunc('day',now(),'UTC')-interval '1 year',$2) ON CONFLICT DO NOTHING",Run,identity);
-        if((string)(await Sql("SELECT registry FROM simulation_private.seed_runs WHERE id=$1",Run))! != identity)
-            throw new InvalidOperationException("Registry identities changed since the year of history was created. Keep the original lab registry to extend it.");
-        var start=(DateTime)(await Sql("SELECT started FROM simulation_private.seed_runs WHERE id=$1",Run))!;
-        var saved=await Sql("SELECT max(time) FROM simulated_history") as DateTime? ?? start;
-        var faults=Faults(start);
-        foreach(var f in faults)
-            await Sql("INSERT INTO simulation_private.faults VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING",
-                Run,f.Device,f.Scenario,f.Start,f.End,f.Severity,f.Gradual,f.Cause,f.Report is not null);
-
-        var evidence=faults.Where(f=>f.Report is not null).ToDictionary(f=>f,_=>new List<TelemetryQueries.DeviceObservation>());
-        long rows=0;
-        await using(var copy=await db.BeginBinaryImportAsync("COPY simulated_history(time,node,device,metric,value) FROM STDIN (FORMAT BINARY)"))
-        {
-            foreach(var snapshot in Generate(start,DateTime.UtcNow))
-            {
-                if(snapshot.Values is null) continue;
-                var metrics=LabFleet.Devices.Single(d=>d.Id==snapshot.Device).Metrics;
-                foreach(var (fault,samples) in evidence)
-                    if(IncidentDevice(fault)==snapshot.Device && samples.Count<3 && snapshot.Time>=Detected(fault))
-                        samples.Add(new(snapshot.Time,metrics.Zip(snapshot.Values).Where(x=>Signals(fault).ContainsKey(x.First.Name))
-                            .ToDictionary(x=>x.First.Name,x=>(double?)x.Second)));
-                if(snapshot.Time<=saved) continue;
-                for(int i=0;i<metrics.Length;i++)
-                {
-                    await copy.StartRowAsync();
-                    await copy.WriteAsync(snapshot.Time,NpgsqlDbType.TimestampTz);
-                    await copy.WriteAsync(TelemetryQueries.Node,NpgsqlDbType.Text);
-                    await copy.WriteAsync(snapshot.Device,NpgsqlDbType.Text);
-                    await copy.WriteAsync(metricIds[(snapshot.Device,metrics[i].Name)],NpgsqlDbType.Text);
-                    await copy.WriteAsync(snapshot.Values[i],NpgsqlDbType.Double);
-                    rows++;
-                }
-            }
-            await copy.CompleteAsync();
-        }
-        await Sql("ANALYZE simulated_history");
-        await tx.CommitAsync();
-        var added=evidence.Count(x=>incidents.AddPastIncident(IncidentDevice(x.Key),x.Key.Report!,Detected(x.Key),x.Key.End,
-            new(x.Key.Scenario=="offline" ? [] : x.Value.ToArray(),[],Detected(x.Key),Signals:Signals(x.Key))));
-        Console.WriteLine($"Year of history ready from {start:yyyy-MM-dd}. Added {rows} observations and {added} fictional past incidents.");
-    }
-
-    static DateTime Detected(Fault fault)=>fault.Start.AddHours(fault.Report!.DetectedAfterHours);
+    public static DateTime Detected(Fault fault)=>fault.Start.AddHours(fault.Report!.DetectedAfterHours);
     // The heatwave was reported as a motor problem, which is what makes it a useful false alarm.
-    static string IncidentDevice(Fault fault)=>fault.Device=="Weather-01" ? "Motor-01" : fault.Device;
-    static Dictionary<string,string> Signals(Fault fault)=>Rules.Single(r=>r.Device==IncidentDevice(fault)).Signals;
+    public static string IncidentDevice(Fault fault)=>fault.Device=="Weather-01" ? "Motor-01" : fault.Device;
+    public static Dictionary<string,string> Signals(Fault fault)=>Rules.Single(r=>r.Device==IncidentDevice(fault)).Signals;
 }

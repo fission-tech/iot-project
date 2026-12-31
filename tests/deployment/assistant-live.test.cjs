@@ -33,12 +33,12 @@ function hasNumber(text,value){
  for(const id of ['Pump-01','Pump-02','Motor-01','Tank-01','Weather-01'])assert.ok(names(reporting.answer,id),'Missing '+id);
  const id=await chat();
  const first=await ask(id,'What was the average temperature of Pump-01 in the last 10 minutes?','get_metric_summary');
- const data=summary(first.calls);assert.equal(data.device,'Pump-01');assert.equal(data.window.origin,'mqtt');
+ const data=summary(first.calls);assert.equal(data.device,'Pump-01');
  assert.ok(hasNumber(first.answer,data.average),'Average does not match tool result');
- const independent=await api(base+'/data/summary?'+new URLSearchParams({device:'Pump-01',metric:'Temperature',origin:'mqtt',from:data.window.fromUtc,to:data.window.toUtc}));
+ const independent=await api(base+'/data/summary?'+new URLSearchParams({device:'Pump-01',metric:'Temperature',from:data.window.fromUtc,to:data.window.toUtc}));
  assert.ok(Math.abs(independent.average-data.average)<0.001);
  const follow=await ask(id,'And Pump-02?','get_metric_summary');
- const other=summary(follow.calls);assert.equal(other.device,'Pump-02');assert.equal(other.window.origin,'mqtt');
+ const other=summary(follow.calls);assert.equal(other.device,'Pump-02');
  assert.equal(other.window.fromUtc,data.window.fromUtc);assert.equal(other.window.toUtc,data.window.toUtc);
  assert.ok(hasNumber(follow.answer,other.average),'Follow-up average mismatch');
  const compared=await ask(await chat(),'Compare Pump-01 and Pump-02 average temperature in the last 10 minutes.','compare_devices');

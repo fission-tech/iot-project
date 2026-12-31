@@ -137,7 +137,7 @@ task(async()=>{
     el('local').hidden=false;
     el('tabs').hidden=false;
     showView();
-    el('simulation-links').hidden=false;
+    el('device-links').hidden=false;
     startDeviceIncidents();
     // The chat does not need the explorer, so its error is shown on its own tab.
     await startDataExplorer().catch(error=>{ el('data-results').textContent='Devices could not be loaded. Refresh to try again. '+error.message; });

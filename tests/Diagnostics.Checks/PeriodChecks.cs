@@ -57,6 +57,21 @@ static class PeriodChecks
         That(hot.All(r=>r.Unusual.Length==0 && r.NotComparable.Contains("Temperature") && r.Rows.Single(x=>x.Metric=="Temperature") is { Usual:null, WeekBefore:{} before } t && t.Average-before is >3 and <7),"The heatwave against the week before");
         That(PeriodReview.Compare(hot).Contains("Temperature against the week before: Pump-02 higher, Motor-01 higher, all by about the same amount."),string.Join('|',PeriodReview.Compare(hot)));
 
+        // Pump-01 went silent first, then the recording was off for all, and later most of a week.
+        DateTime calm=new DateTime(valve.Start.Year,8,3,0,0,0,DateTimeKind.Utc),noon=calm.AddHours(12);
+        PeriodReview.Result[] Silent(DateTime to,DateTime off,DateTime on)
+        {
+            var inputs=new[] {"Pump-01","Pump-02"}.Select(id=>Input(Scorecard.Fleet.Single(d=>d.Id==id),calm,to)).ToArray();
+            inputs=inputs.Select((x,i)=>x with { Period=x.Period.Where(s=>s.Time<(i==0 ? off.AddHours(-2.5) : off) || s.Time>=on).ToArray() }).ToArray();
+            return PeriodReview.Run(inputs,calm,to,UsualRange.Outdoor(Year["Weather-01"]));
+        }
+        System.Text.Json.JsonElement Told(PeriodReview.Result[] r,DateTime to)=>System.Text.Json.JsonSerializer.SerializeToElement(PeriodQueries.Describe(r,false,null,[],new TelemetryQueries.Window(calm,to),[]));
+        var broken=Silent(calm.AddDays(1),noon,noon.AddHours(2));
+        That(broken[0].Missing.Single(g=>g.OthersReported) is var alone && alone.To-alone.From==TimeSpan.FromHours(2.5) && !broken[1].Missing.Any(g=>g.OthersReported),"Only Pump-01 was silent alone");
+        That(Told(broken,calm.AddDays(1)).GetProperty("nothingRecorded")[0].GetProperty("hours").GetDouble()==2,"The recording was off");
+        var mostly=Told(Silent(calm.AddDays(7),noon,calm.AddDays(6)),calm.AddDays(7));
+        That(!mostly.TryGetProperty("nothingUnusual",out _) && mostly.GetProperty("recordedPercent").GetInt32() is >15 and <30 && mostly.GetProperty("devices")[1].GetProperty("tooLittleRecorded").GetBoolean(),"A week that was hardly recorded: "+mostly);
+
         // Two series that share only a driver have nothing left without it. A real link stays.
         var random=new Random(7);
         double Noise()=>random.NextDouble()-0.5;

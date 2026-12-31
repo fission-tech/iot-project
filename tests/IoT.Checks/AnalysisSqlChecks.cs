@@ -18,14 +18,14 @@ static class AnalysisSqlChecks
         {
             foreach(var (device,metric,value) in new[] {("Motor-01","t",y),("Motor-01","l",load),("Motor-01","r",running),("Weather-01","o",x)})
                 rows.Add($"INSERT INTO {schema}.{table} VALUES('{time}'::timestamptz+interval '{offset}'"+
-                    $"+interval '{(device=="Weather-01" ? 7 : 0)} milliseconds','lab/lab-gw','{device}','{metric}',{value},'good'{(table=="readings" ? ",'seed'" : "")});");
+                    $"+interval '{(device=="Weather-01" ? 7 : 0)} milliseconds','lab/lab-gw','{device}','{metric}',{value},'good'{(table=="readings" ? ",'mqtt'" : "")});");
         }
         (double X,double Load)[] january=[(1,10),(2,30),(3,20),(4,50),(5,40),(6,20),(7,30),(8,10)];
         // The same readings a day earlier make the first period long enough to estimate an influence.
         foreach(var day in new[] {"2019-12-31 00:00Z","2020-01-01 00:00Z"})
-            for(int i=0;i<january.Length;i++) Add("simulated_history",day,$"{15*i} minutes",10+2*january[i].X+0.5*january[i].Load,january[i].Load,january[i].X,1);
+            for(int i=0;i<january.Length;i++) Add("device_history_15m",day,$"{15*i} minutes",10+2*january[i].X+0.5*january[i].Load,january[i].Load,january[i].X,1);
         // Stopped equipment: outside the compared period, inside the correlated one.
-        Add("simulated_history","2020-01-01 02:00Z","0",999,0,1,0);
+        Add("device_history_15m","2020-01-01 02:00Z","0",999,0,1,0);
         (double X,double Load)[] second=[(4,20),(6,30),(5,90)];
         for(int i=0;i<second.Length;i++)
             foreach(var seconds in new[] {10,20}) Add("readings","2020-01-02 00:00Z",$"{60*i+seconds} seconds",13+2*second[i].X+0.5*second[i].Load,second[i].Load,second[i].X,1);
@@ -35,15 +35,17 @@ static class AnalysisSqlChecks
         {
             await Execute($"""
                 CREATE SCHEMA {schema};
-                CREATE TABLE {schema}.simulated_history(time timestamptz,node text,device text,metric text,value float8,quality text);
-                CREATE TABLE {schema}.readings(time timestamptz,node text,device text,metric text,value float8,quality text,origin text);
+                CREATE TABLE {schema}.readings(time timestamptz,node text,device text,metric text,value float8,quality text,origin text,received_at timestamptz);
+                SET search_path={schema};
+                {DeviceHistory.Create}
+                RESET search_path;
                 CREATE TABLE {schema}.metric_catalog(node text,device text,metric text,registry_id text,name text);
                 INSERT INTO {schema}.metric_catalog VALUES('lab/lab-gw','Motor-01','t','t','Temperature'),('lab/lab-gw','Motor-01','l','l','Load'),
                     ('lab/lab-gw','Motor-01','r','r','Running'),('lab/lab-gw','Weather-01','o','o','OutdoorTemperature'),('other/gateway','Motor-01','t','t','Temperature');
                 {string.Join('\n',rows)}
-                INSERT INTO {schema}.simulated_history VALUES('2020-01-01 00:05Z','other/gateway','Motor-01','t',888,'good'),
+                INSERT INTO {schema}.device_history_15m VALUES('2020-01-01 00:05Z','other/gateway','Motor-01','t',888,'good'),
                     ('2020-01-01 00:06Z','lab/lab-gw','Motor-01','t',777,'bad'),('2020-01-01 00:07Z','lab/lab-gw','Motor-01','t','NaN','good');
-                INSERT INTO {schema}.readings VALUES('2020-01-02 00:00:30Z','lab/lab-gw','Motor-01','t',666,'good','mqtt');
+                INSERT INTO {schema}.readings VALUES('2020-01-02 00:00:30Z','lab/lab-gw','Motor-01','t',666,'good','seed');
                 GRANT USAGE ON SCHEMA {schema} TO grafana_reader;
                 GRANT SELECT ON ALL TABLES IN SCHEMA {schema} TO grafana_reader;
                 """);
@@ -51,9 +53,9 @@ static class AnalysisSqlChecks
             using var registry=new HttpClient(new Registry()) {BaseAddress=new Uri("http://fixture")};
             var telemetry=new TelemetryQueries(registry,database);
             var analysis=new AnalysisQueries(telemetry,database);
-            TelemetryQueries.Window History(string from,string to)=>TelemetryQueries.ParseWindow(from,to,"history");
+            TelemetryQueries.Window History(string from,string to)=>TelemetryQueries.ParseWindow(from,to);
             var first=History("2020-01-01T00:00:00Z","2020-01-01T02:00:00Z");
-            var later=TelemetryQueries.ParseWindow("2020-01-02T00:00:00Z","2020-01-02T00:03:00Z","seed");
+            var later=TelemetryQueries.ParseWindow("2020-01-02T00:00:00Z","2020-01-02T00:03:00Z") with { Close=true };
             async Task<JsonElement> Read(Task<object> query)=>JsonSerializer.SerializeToElement(await query);
             static double Number(JsonElement e,params string[] path) { foreach(var p in path) e=e.GetProperty(p); return e.GetDouble(); }
 
@@ -71,14 +73,14 @@ static class AnalysisSqlChecks
                 "The change splits into weather, load and an unexplained 3 degrees");
             Check(effect.GetProperty("fittedOn").GetString()=="first","The estimate uses the longer period");
             var notes=string.Join('|',compared.GetProperty("notes").EnumerateArray().Select(n=>n.GetString()));
-            foreach(var expected in new[] {"The first period is generated history and the second is generated seed","second period is shorter than a day","first period has only 15.38% coverage","second period has only 33.33% coverage","does not prove cause"})
+            foreach(var expected in new[] {"second period is shorter than a day","first period has only 15.38% coverage","second period has only 33.33% coverage","does not prove cause"})
                 Check(notes.Contains(expected),expected+" missing in: "+notes);
-            var dense=await Read(analysis.ComparePeriods("Motor-01","Temperature",twoDays,TelemetryQueries.ParseWindow("2020-01-04T00:00:00Z","2020-01-04T00:20:00Z","seed"),"Weather-01","OutdoorTemperature",default));
+            var dense=await Read(analysis.ComparePeriods("Motor-01","Temperature",twoDays,TelemetryQueries.ParseWindow("2020-01-04T00:00:00Z","2020-01-04T00:20:00Z") with { Close=true },"Weather-01","OutdoorTemperature",default));
             Check(Number(dense,"influence","effect","slope")==2 && dense.GetProperty("influence").GetProperty("effect").GetProperty("fittedOn").GetString()=="first","More but shorter slots do not replace the longer period");
             var brief=await Read(analysis.ComparePeriods("Motor-01","Temperature",first,later,"Weather-01","OutdoorTemperature",default));
             Check(brief.GetProperty("influence").GetProperty("effect").GetProperty("slope").ValueKind==JsonValueKind.Null && brief.GetProperty("notes").EnumerateArray().Any(n=>n.GetString()!.Contains("too short to estimate")),"Two hours cannot show a weather effect");
-            Check(compared.GetProperty("first").GetProperty("source").GetString()=="generated history" && compared.GetProperty("second").GetProperty("source").GetString()=="generated seed","Sources are labelled");
-            var empty=await Read(analysis.ComparePeriods("Motor-01","Temperature",first,TelemetryQueries.ParseWindow("2020-01-03T00:00:00Z","2020-01-03T01:00:00Z","seed"),"Weather-01","OutdoorTemperature",default));
+            Check(!compared.ToString().Contains("\"source\"") && !compared.ToString().Contains("Close"),"One source needs no label");
+            var empty=await Read(analysis.ComparePeriods("Motor-01","Temperature",first,TelemetryQueries.ParseWindow("2020-01-03T00:00:00Z","2020-01-03T01:00:00Z") with { Close=true },"Weather-01","OutdoorTemperature",default));
             Check(empty.GetProperty("difference").ValueKind==JsonValueKind.Null && empty.GetProperty("sameLoad").ValueKind==JsonValueKind.Null && empty.GetProperty("influence").ValueKind==JsonValueKind.Null,"An empty period gives no comparison");
 
             // Sxy = 81.5, Sxx = 42, Syy = 504.875. The stopped slot at 02:00 is ignored.

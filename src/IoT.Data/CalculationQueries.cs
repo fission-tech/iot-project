@@ -421,7 +421,6 @@ public sealed class CalculationQueries(TelemetryQueries data,string database)
         var reading=new Reading(tokens);
         Check(tokens,reading,devices,columns,window);
 
-        bool history=window.Origin==TelemetryQueries.HistoryOrigin;
         await using var db=new NpgsqlConnection(database);
         await db.OpenAsync(ct);
         await using var transaction=await db.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);
@@ -440,14 +439,18 @@ public sealed class CalculationQueries(TelemetryQueries data,string database)
         var zone=TimeZoneInfo.Local.HasIanaId ? TimeZoneInfo.Local.Id : TimeZoneInfo.TryConvertWindowsIdToIanaId(TimeZoneInfo.Local.Id,out var iana) ? iana : "UTC";
         // The planner cannot see that slot is nearly unique. Without nested loops a join of a year takes less than a second.
         await Execute("SELECT set_config('TimeZone',$1,true),set_config('statement_timeout',$2,true),set_config('search_path','',true),set_config('enable_nestloop','off',true)",zone,(Seconds*1000).ToString(CultureInfo.InvariantCulture));
-        var step="(CASE r.device "+string.Concat(devices.Select(d=>$"WHEN {Quote(d.Id)} THEN {TelemetryQueries.Interval(d,window.Origin).ToString(CultureInfo.InvariantCulture)} "))+"END)";
+        var step="(CASE r.device "+string.Concat(devices.Select(d=>$"WHEN {Quote(d.Id)} THEN {TelemetryQueries.Interval(d,window).ToString(CultureInfo.InvariantCulture)} "))+"END)";
+        // The history holds the reading at the end of each quarter of an hour, and the newest one of the quarter that is still running.
+        var slot=window.Close ? $"date_bin(make_interval(secs=>{step}),r.time,'2000-01-01 00:00Z')" : DeviceHistory.Slot.Replace("time-","r.time-");
+        // Up to now, each reading stands only for the part of its quarter that lies in the period. Otherwise the last hour would have five quarters.
+        var hours=window.Close ? $"{step}/3600.0::float8" : $"CASE WHEN {DeviceHistory.Slot.Replace("time-","$5::timestamptz-")}>now() THEN (extract(epoch FROM least({slot},$5)-greatest({slot}-interval '15 minutes',$4))/3600)::float8 ELSE 0.25::float8 END";
         // One row per device and polling interval, with a column for each metric. Two readings in one interval count once.
         var view=$"""
             WITH readings AS (
-                SELECT min(r.time) AS time,date_bin(make_interval(secs=>{step}),r.time,'2000-01-01 00:00Z') AS slot,r.device,{step}/3600.0::float8 AS hours,
+                SELECT min(r.time) AS time,{slot} AS slot,r.device,{hours} AS hours,
                   {string.Join(",\n      ",series.Select(g=>$"{(units[g.Key]=="boolean" ? "max" : "avg")}(r.value) FILTER (WHERE c.registry_id IN ({string.Join(',',g.Select(p=>Quote(p.Metric.Id)).Distinct())})) AS \"{g.Key}\""))}
-                FROM {schema}.{(history ? "simulated_history" : "readings")} r JOIN {schema}.metric_catalog c USING(node,device,metric)
-                WHERE r.node=$1 AND r.device=ANY($2) AND c.registry_id=ANY($3) AND r.time>=$4 AND r.time<$5{(history ? "" : " AND r.origin=$6")}
+                FROM {schema}.{(window.Close ? "readings" : DeviceHistory.View)} r JOIN {schema}.metric_catalog c USING(node,device,metric)
+                WHERE r.node=$1 AND r.device=ANY($2) AND c.registry_id=ANY($3) AND r.time>=$4 AND r.time<$5{(window.Close ? " AND r.origin='mqtt'" : "")}
                   AND r.quality='good' AND r.value IS NOT NULL AND r.value NOT IN ('NaN'::float8,'Infinity'::float8,'-Infinity'::float8)
                 GROUP BY 2,3)
             """;
@@ -455,7 +458,6 @@ public sealed class CalculationQueries(TelemetryQueries data,string database)
         {
             var cmd=new NpgsqlCommand(view+text,db,transaction) {CommandTimeout=Seconds+5};
             foreach(var value in new object[] {TelemetryQueries.Node,devices.Select(d=>d.Id).ToArray(),metrics.Select(m=>m.Metric.Id).Distinct().ToArray(),window.FromUtc,window.ToUtc}) cmd.Parameters.AddWithValue(value);
-            if(!history) cmd.Parameters.AddWithValue(window.Origin);
             return cmd;
         }
         try
@@ -472,7 +474,7 @@ public sealed class CalculationQueries(TelemetryQueries data,string database)
                     for(int i=0;i<series.Length;i++) there[(reader.GetString(0),series[i].Key)]=reader.GetDouble(3+i);
                 }
             var empty=metrics.Where(m=>there.GetValueOrDefault((m.Device.Id,Column(m.Metric.Name)))==0).Select(m=>$"{m.Device.Id} {m.Metric.Name}").ToArray();
-            if(empty.Length>0) throw new ArgumentException($"There are no readings of {string.Join(", ",empty)} in this period. Generated history covers {await Extent("simulated_history")}. Live readings cover {await Extent("readings")}.");
+            if(empty.Length>0) throw new ArgumentException($"There are no readings of {string.Join(", ",empty)} in this period. Readings cover {await Extent()}.");
             var coverage=metrics.Min(m=>there[(m.Device.Id,Column(m.Metric.Name))])*100/(window.ToUtc-window.FromUtc).TotalHours;
 
             string[] names;
@@ -514,20 +516,12 @@ public sealed class CalculationQueries(TelemetryQueries data,string database)
                 note=!none ? null : dated ? "Nothing matched. There may be no readings on the dates in the query, so this is unknown, not 0." : "There are readings in this period, but none matches these conditions. A count or duration is 0."};
         }
         catch(PostgresException e) when(e.SqlState==PostgresErrorCodes.QueryCanceled) { throw new ArgumentException($"The query took longer than {Seconds} seconds. Make it simpler or use a shorter period."); }
-        catch(PostgresException e) when(e.SqlState==PostgresErrorCodes.UndefinedTable && !e.MessageText.Contains(".simulated_history")) { throw new ArgumentException($"{e.MessageText}. The only table is readings, with the columns {string.Join(", ",columns)}."); }
-        catch(PostgresException e) when(e.SqlState==PostgresErrorCodes.UndefinedTable) { throw new ArgumentException("No generated history. Run scripts/Seed-LabHistory.ps1 first."); }
+        catch(PostgresException e) when(e.SqlState==PostgresErrorCodes.UndefinedTable && !e.MessageText.Contains("."+DeviceHistory.View)) { throw new ArgumentException($"{e.MessageText}. The only table is readings, with the columns {string.Join(", ",columns)}."); }
+        catch(PostgresException e) when(e.SqlState==PostgresErrorCodes.UndefinedTable) { throw new ArgumentException(DeviceHistory.Missing); }
         // Classes 21, 22 and 42 are mistakes in the query, such as a division by zero or an unknown column.
         catch(PostgresException e) when(e.SqlState[..2] is "21" or "22" or "42" or "0A" or "25") { throw new ArgumentException($"The query failed: {e.MessageText}.{(e.SqlState==PostgresErrorCodes.UndefinedColumn ? $" Columns of readings: {string.Join(", ",columns)}." : e.MessageText.Contains("round(") ? " Leave out round." : "")}"); }
         catch(Exception e) when(e is OverflowException or InvalidCastException) { throw new ArgumentException("The result has a value that cannot be shown. Return plain numbers, text or times."); }
-        async Task<string> Extent(string table)
-        {
-            try
-            {
-                return await Execute($"SELECT to_char(min(time),'YYYY-MM-DD')||' to '||to_char(max(time),'YYYY-MM-DD') FROM {schema}.{table} WHERE node=$1"+
-                    (table=="readings" ? " AND origin='mqtt'" : ""),TelemetryQueries.Node) as string ?? "nothing";
-            }
-            catch(PostgresException e) when(e.SqlState==PostgresErrorCodes.UndefinedTable) { return "nothing"; }
-        }
+        async Task<string> Extent()=>await Execute($"SELECT to_char(min(time),'YYYY-MM-DD')||' to '||to_char(max(time),'YYYY-MM-DD') FROM {schema}.{DeviceHistory.View} WHERE node=$1 AND time<=now()",TelemetryQueries.Node) as string ?? "nothing";
     }
 
     // The metric that a column name mentions. "outdoor_temperature" is more exact than "temperature".

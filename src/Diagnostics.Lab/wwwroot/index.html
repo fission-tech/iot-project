@@ -1,34 +1,33 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<!-- Raise v when a script or stylesheet changes, or a refresh can mix old and new files. --><title>Skid diagnostics</title><link rel="stylesheet" href="lab.css?v=5"><link rel="stylesheet" href="sensing.css?v=5"></head>
+<!-- Raise v when a script or stylesheet changes, or a refresh can mix old and new files. --><title>Skid diagnostics</title><link rel="stylesheet" href="lab.css?v=6"><link rel="stylesheet" href="sensing.css?v=6"></head>
 <body><aside><header><span class="mark" aria-hidden="true">∿</span><span>Diagnostics lab</span></header>
 <button id="new">+ New conversation</button><h2>Conversations</h2><nav id="threads"></nav></aside>
-<main><div class="overline">OPERATIONS / SIMULATION</div><h1>Skid diagnostics</h1>
+<main><div class="overline">OPERATIONS</div><h1>Skid diagnostics</h1>
 <nav id="tabs" hidden aria-label="Views"><a id="tab-chat" href="#chat">Chat</a>
 <a id="tab-incidents" href="#incidents" hidden>Incidents <span id="incident-count" class="badge" hidden></span> <span id="incident-problem" class="badge alarm" hidden>Monitoring problem</span></a>
 <a id="tab-data" href="#data">Devices and data</a></nav>
 <div id="view-chat">
-<div class="controls"><label>Simulation run<select id="run"></select></label><label>Through minute<input type="number" id="minute" min="0" max="79" value="44"></label><button id="apply">Open investigation</button></div>
+<div class="controls"><label>Run<select id="run"></select></label><label>Through minute<input type="number" id="minute" min="0" max="79" value="44"></label><button id="apply">Open investigation</button></div>
 <details id="evidence"><summary>Diagnostic report</summary><div id="report"></div></details>
 <details><summary>Reference manuals</summary><ul><li><a href="/manuals/PU-40" target="_blank">PU-40 · Circulation pump</a></li><li><a href="/manuals/FL-20" target="_blank">FL-20 · Inlet screen</a></li><li><a href="/manuals/FT-12" target="_blank">FT-12 · Flow transmitter</a></li><li><a href="/manuals/GW-10" target="_blank">GW-10 · Acquisition and transport</a></li></ul></details>
 <section id="messages" aria-live="polite"></section><div id="suggest"><button>What changed from baseline?</button><button>How likely is a pump stop?</button><button>Explain the filter manual.</button></div>
 <form><label for="text">Ask about the system</label><textarea id="text" maxlength="2000" rows="3" placeholder="Compare flow and pressure and cite the relevant manual." required></textarea>
-<div class="actions"><label><input type="checkbox" id="live"> Include live .NET demo</label><button id="send">Send</button></div></form><p id="status" role="status"></p>
+<div class="actions"><label><input type="checkbox" id="live"> Include live readings</label><button id="send">Send</button></div></form><p id="status" role="status"></p>
 </div>
 <div id="view-incidents" hidden>
 <section id="alerts" hidden aria-label="Alerts"></section>
 <section id="pump-incidents" hidden aria-labelledby="pump-heading">
-<h2 id="pump-heading">Live device investigations</h2>
+<h2 id="pump-heading">Device investigations</h2>
 <p id="pump-review-status" role="status"></p><div id="pump-reports"></div>
 </section>
 <section id="sensing" hidden aria-label="Triggers and scout"></section>
 </div>
 <div id="view-data" hidden>
-<details id="local" hidden open><summary>Local simulator · latest readings (UTC)</summary><div id="readings"></div></details>
-<div id="simulation-links" hidden><a href="http://127.0.0.1:15320">Simulation controls</a>
+<details id="local" hidden open><summary>Latest readings (UTC)</summary><div id="readings"></div></details>
+<div id="device-links" hidden><a href="http://127.0.0.1:15320">Device controls</a>
 <h2>Data explorer</h2><div class="actions">
 <label>Device <select id="data-device"></select></label><label>Metric <select id="data-metric"></select></label>
-<label>Source <select id="data-origin"><option value="mqtt">Live MQTT history</option><option value="history">Generated history (past year)</option><option value="seed">Seed history</option></select></label>
 <label>Compare devices <select id="data-peers" multiple size="3"></select></label>
 <label>From (local time) <input id="data-from" type="datetime-local" step="1"></label>
 <label>To (local time) <input id="data-to" type="datetime-local" step="1"></label>
@@ -36,6 +35,6 @@
 <div id="data-actions" class="actions"><button data-query="devices">Inventory</button><button data-query="status">Status</button>
 <button data-query="latest">Latest</button><button data-query="history">History</button><button data-query="summary">Summary</button><button data-query="compare">Compare</button></div>
 <pre id="data-results" role="status"></pre>
-<h2>Equipment documents (fictional PDFs)</h2><ul id="equipment-documents"><li><a href="/documents/EQ-PUMP.pdf" target="_blank">EQ-PUMP · Pump-01 and Pump-02 manual</a></li><li><a href="/documents/EQ-MOTOR.pdf" target="_blank">EQ-MOTOR · Motor-01 manual</a></li><li><a href="/documents/EQ-TANK.pdf" target="_blank">EQ-TANK · Tank-01 manual</a></li><li><a href="/documents/EQ-GATEWAY.pdf" target="_blank">EQ-GATEWAY · Gateway and communications</a></li><li><a href="/documents/EQ-SITE.pdf" target="_blank">EQ-SITE · Weather station and site conditions</a></li><li><a href="/documents/EQ-MAINT.pdf" target="_blank">EQ-MAINT · Maintenance procedures</a></li></ul></div>
+<h2>Equipment documents</h2><ul id="equipment-documents"><li><a href="/documents/EQ-PUMP.pdf" target="_blank">EQ-PUMP · Pump-01 and Pump-02 manual</a></li><li><a href="/documents/EQ-MOTOR.pdf" target="_blank">EQ-MOTOR · Motor-01 manual</a></li><li><a href="/documents/EQ-TANK.pdf" target="_blank">EQ-TANK · Tank-01 manual</a></li><li><a href="/documents/EQ-GATEWAY.pdf" target="_blank">EQ-GATEWAY · Gateway and communications</a></li><li><a href="/documents/EQ-SITE.pdf" target="_blank">EQ-SITE · Weather station and site conditions</a></li><li><a href="/documents/EQ-MAINT.pdf" target="_blank">EQ-MAINT · Maintenance procedures</a></li></ul></div>
 </div>
-</main><script src="data.js?v=5"></script><script src="sensing.js?v=5"></script><script src="pump-incidents.js?v=5"></script><script src="charts.js?v=5"></script><script src="lab.js?v=5"></script></body></html>
+</main><script src="data.js?v=6"></script><script src="sensing.js?v=6"></script><script src="pump-incidents.js?v=6"></script><script src="charts.js?v=6"></script><script src="lab.js?v=6"></script></body></html>

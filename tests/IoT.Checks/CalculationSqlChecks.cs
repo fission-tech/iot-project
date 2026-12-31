@@ -23,24 +23,24 @@ static class CalculationSqlChecks
         for(int d=0;d<2;d++)
             for(int i=0;i<8;i++)
             {
-                Add("simulated_history",d*1440+i*15,"Motor-01","t",(10*(i+1+d)).ToString());
-                Add("simulated_history",d*1440+i*15,"Motor-01","l",i<4 ? "0" : "100");
-                Add("simulated_history",d*1440+i*15,"Weather-01","o",d.ToString());
+                Add("device_history_15m",d*1440+i*15,"Motor-01","t",(10*(i+1+d)).ToString());
+                Add("device_history_15m",d*1440+i*15,"Motor-01","l",i<4 ? "0" : "100");
+                Add("device_history_15m",d*1440+i*15,"Weather-01","o",d.ToString());
             }
         // None of these may count.
-        Add("simulated_history",121,"Motor-01","t","888",node:"other/gateway");
-        Add("simulated_history",122,"Motor-01","t","777","bad");
-        Add("simulated_history",123,"Motor-01","t","'NaN'");
+        Add("device_history_15m",121,"Motor-01","t","888",node:"other/gateway");
+        Add("device_history_15m",122,"Motor-01","t","777","bad");
+        Add("device_history_15m",123,"Motor-01","t","'NaN'");
         for(int i=0;i<6;i++) Add("readings",i/6.0,"Motor-01","t",i<3 ? "40" : "50");
         Add("readings",0.99,"Motor-01","t","999",origin:"seed");
-        // Live readings begin an hour before the generated ones.
-        Add("readings",-60,"Motor-01","t","30");
         try
         {
             await Execute($"""
                 CREATE SCHEMA {schema};
-                CREATE TABLE {schema}.simulated_history(time timestamptz,node text,device text,metric text,value float8,quality text);
-                CREATE TABLE {schema}.readings(time timestamptz,node text,device text,metric text,value float8,quality text,origin text);
+                CREATE TABLE {schema}.readings(time timestamptz,node text,device text,metric text,value float8,quality text,origin text,received_at timestamptz);
+                SET search_path={schema};
+                {DeviceHistory.Create}
+                RESET search_path;
                 CREATE TABLE {schema}.metric_catalog(node text,device text,metric text,registry_id text,name text);
                 CREATE TABLE {schema}.device_events(time timestamptz,device text,metric text);
                 INSERT INTO {schema}.device_events VALUES(now(),'Motor-01','secret');
@@ -54,9 +54,9 @@ static class CalculationSqlChecks
             using var registry=new HttpClient(new AnalysisSqlChecks.Registry()) {BaseAddress=new Uri("http://fixture")};
             var telemetry=new TelemetryQueries(registry,database);
             var calculations=new CalculationQueries(telemetry,database);
-            var two=TelemetryQueries.ParseWindow(At(0),At(2880),"history");
-            var first=TelemetryQueries.ParseWindow(At(0),At(1440),"history");
-            var live=TelemetryQueries.ParseWindow(At(0),At(1),"mqtt");
+            var two=TelemetryQueries.ParseWindow(At(0),At(2880));
+            var first=TelemetryQueries.ParseWindow(At(0),At(1440));
+            var live=TelemetryQueries.ParseWindow(At(0),At(1)) with { Close=true };
             string[] motor=["motor 1"],t=["temperature"],both=["temperature","Load"];
             async Task<JsonElement> Read(string sql,TelemetryQueries.Window? window=null,string[]? devices=null,string[]? metrics=null)=>JsonSerializer.SerializeToElement(await calculations.Run(sql,devices ?? motor,metrics ?? t,window ?? two,default));
             async Task Gives(string expected,string sql,TelemetryQueries.Window? window=null,string[]? devices=null,string[]? metrics=null)
@@ -116,7 +116,7 @@ static class CalculationSqlChecks
             }
             var twoMonths=await Read("SELECT avg(temperature) FILTER (WHERE extract(month FROM time)=1)-avg(temperature) FILTER (WHERE time>='2020-02-01') AS difference FROM readings");
             Check(twoMonths.GetProperty("months").ValueKind==JsonValueKind.Null,"The end of February is not known here: "+twoMonths);
-            var wide=TelemetryQueries.ParseWindow(At(0),At(366*1440),"history");
+            var wide=TelemetryQueries.ParseWindow(At(0),At(366*1440));
             foreach(var (filter,months) in new[] {("extract(month FROM time)=1","[1]"),("extract(month FROM time) IN (1,2)","[1,2]"),("extract(month FROM time) BETWEEN 1 AND 3","[1,2,3]"),("time>='2020-01-01' AND time<'2020-03-01'","[1,2]"),
                 ("time<'2020-03-01'","[1,2]"),("date_trunc('month',time)='2020-01-01'","[1]"),("time>='2020-01-01' AND time<'2020-01-08'",""),("extract(month FROM time)<3",""),("extract(hour FROM time)=1","")})
             {
@@ -168,22 +168,16 @@ static class CalculationSqlChecks
             var idle=await Read("SELECT avg(load) AS average_load FROM readings WHERE temperature<45",metrics:both);
             Check(idle.GetProperty("rows")[0][0].GetDouble()==0 && idle.GetProperty("note").ValueKind==JsonValueKind.Null,"A real zero: "+idle);
 
-            // The dates choose the source. One that has no readings then is refused, not reported as "no readings".
-            async Task<string> Source(double from,double to,string? origin=null) { try { return (await telemetry.Choose(At(from),At(to),origin,day.AddDays(9),default)).Origin; } catch(ArgumentException e) { return e.Message; } }
-            foreach(var (chosen,expected) in new[] {(await Source(0,1440),"history"),(await Source(1440,2880),"history"),(await Source(-120,0),"mqtt"),(await Source(8000,8010),"mqtt"),(await Source(0,1,"mqtt"),"mqtt"),(await Source(0,1440,"history"),"history"),(await Source(0,1,"seed"),"seed"),
-                (await Source(1440,2880,"mqtt"),"There are no live readings in this period. They cover 31 December 2019 to 1 January 2020. Leave out origin, then the generated readings are used."),
-                (await Source(-120,0,"history"),"There are no generated readings in this period. They cover 1 January 2020 to 2 January 2020. Leave out origin, then the live readings are used."),(await Source(0,1,"all"),"Origin must be mqtt, history or seed.")})
-                Check(chosen==expected,$"Source {chosen} instead of {expected}");
-
             // A date is the user's own midnight, also when it is written as UTC. Other times stay as they are, also when they happen to be midnight UTC.
             foreach(var text in new[] {"2020-01-01T00:00:00Z","2020-01-01","2020-01-01T00:00:00","2020-01-01T00:00:00+00:00"}) foreach(var until in new[] {null,"2020-01-02","2020-01-02T00:00:00Z"})
                 Check(TelemetryQueries.Dates(text,until) is var (a,b) && TelemetryQueries.ParseTime(a!)==day && (b is null || TelemetryQueries.ParseTime(b)==day.AddDays(1)),$"Midnight for the user: {text} {until}");
             foreach(var (a,b) in new[] {("2020-01-01T10:00:00+05:00","2020-01-02T05:00:00+05:00"),("2020-01-01T05:00:00Z","2020-01-02T00:00:00Z"),("2020-01-01T00:00:00+05:00","2020-01-01T05:00:00+05:00"),("2020-01-01T02:00:00+05:00","2020-01-02T00:00:00Z")})
                 Check(TelemetryQueries.Dates(a,b)==(a,b),$"Unchanged: {a} {b}");
             // 2026 has no 29 February.
-            Check(TelemetryQueries.Dates("2026-02-24T00:00:00Z","2026-02-29T00:00:00Z")==TelemetryQueries.Dates("2026-02-24T00:00:00Z","2026-03-01T00:00:00Z") && TelemetryQueries.Dates("2028-02-29","2028-04-31")==TelemetryQueries.Dates("2028-02-29","2028-05-01"),"A day that does not exist");
+            Check(TelemetryQueries.Dates("2026-02-24T00:00:00Z","2026-02-29T00:00:00Z")==TelemetryQueries.Dates("2026-02-24T00:00:00Z","2026-03-01T00:00:00Z") && TelemetryQueries.Dates("2028-02-29","2028-04-31")==TelemetryQueries.Dates("2028-02-29","2028-05-01") &&
+                TelemetryQueries.Dates("2026-02-01","2026-02-30")==TelemetryQueries.Dates("2026-02-01","2026-03-01") && TelemetryQueries.Dates("2026-04-01T00:00:00Z","2026-04-31T23:59:59Z")==TelemetryQueries.Dates("2026-04-01T00:00:00Z","2026-04-30T23:59:59Z"),"A day that does not exist");
             Check(TelemetryQueries.Dates("2020-01-01T00:00:00Z","2020-01-01T23:59:59Z") is var (_,end) && TelemetryQueries.ParseTime(end!)==day.AddDays(1).AddSeconds(-1),"The last second of the user's own day");
-            Check(await Source(-9000,-8000)=="mqtt" && (await telemetry.Choose("2017-01-01T00:00:00Z","2017-12-01T00:00:00Z",null,day.AddDays(9),default)).Origin=="history","A long period without readings is not refused for its length");
+            Check(!(await telemetry.Choose("2017-01-01T00:00:00Z","2017-12-01T00:00:00Z",day.AddDays(9),default)).Close,"A long period without readings is not refused for its length");
 
             // All wrong results are reported together.
             var wrong=new List<string>();
@@ -196,8 +190,8 @@ static class CalculationSqlChecks
             foreach(var (sql,expected) in new[] {
                 ("DELETE FROM readings","one SELECT"),("","one SELECT"),($"DROP TABLE {schema}.readings","one SELECT"),("TABLE readings","one SELECT"),(all+" FROM readings; DELETE FROM readings","';' is not allowed"),
                 ($"WITH x AS (DELETE FROM {schema}.readings RETURNING *) {all} FROM x","no column readings"),($"WITH x AS (DELETE FROM readings RETURNING *) {all} FROM x","does not exist"),($"WITH x AS (INSERT INTO readings VALUES(1) RETURNING *) {all} FROM x","VALUES is not allowed"),
-                (all+" INTO copy FROM readings","INTO is not allowed"),(all+" FROM device_events","only table is readings"),($"{all} FROM {schema}.device_events","no column device_events"),($"{all} FROM \"{schema}\".simulated_history","no column simulated_history"),
-                (all+" FROM simulated_history","only table"),(all+" FROM metric_catalog","only table"),(all+" FROM public.readings","no column readings"),(all+" FROM pg_catalog.pg_roles","not available"),(all+" FROM pg_stat_activity","not available"),
+                (all+" INTO copy FROM readings","INTO is not allowed"),(all+" FROM device_events","only table is readings"),($"{all} FROM {schema}.device_events","no column device_events"),($"{all} FROM \"{schema}\".device_history","no column device_history"),
+                (all+" FROM device_history","only table"),(all+" FROM metric_catalog","only table"),(all+" FROM public.readings","no column readings"),(all+" FROM pg_catalog.pg_roles","not available"),(all+" FROM pg_stat_activity","not available"),
                 (all+" FROM information_schema.tables","no column tables"),(all+",pg_sleep(1) FROM readings","not available"),(all+",\"pg_sleep\" (1) FROM readings","not available"),(all+",set_config('a.b','c',false) FROM readings","not available"),
                 (all+",current_setting('data_directory') FROM readings","not available"),(all+",query_to_xml('select 1',true,true,'') FROM readings","not available"),(all+",lo_get(1) FROM readings","not available"),(all+",repeat('x',99999999) FROM readings","not available"),
                 (all+",device||device FROM readings","'|' is not allowed"),(all+",(r).row_to_json FROM readings r","dot after a bracket"),(all+",r.hash_record FROM readings r","no column hash_record"),
@@ -232,13 +226,13 @@ static class CalculationSqlChecks
             await Refused(average,"'Speed' is not registered for Motor-01. Metrics: Temperature, Load, Running",metrics:["Speed"]);
             await Refused(average,"Weather-01 measures none of these",devices:["Motor-01","Weather-01"]);
             await Refused(average,"no readings of Motor-01 Running in this period",metrics:["Temperature","Running"]);
-            await Refused(average,"covers 2020-01-01 to 2020-01-02",TelemetryQueries.ParseWindow(At(-2880),At(-1440),"history"));
+            await Refused(average,"cover 2020-01-01 to 2020-01-02",TelemetryQueries.ParseWindow(At(-2880),At(-1440)));
             await Refused("SELECT avg(temperature) AS a "+new string(' ',1500)+"FROM readings","longer than 1500");
             var watch=Stopwatch.StartNew();
             await Refused("SELECT count(*) AS n FROM readings a,readings b,readings c,readings d,readings e,readings f,readings g,readings h,readings i","longer than 10 seconds");
             Check(wrong.Count==0,string.Join('\n',wrong));
             Check(watch.Elapsed<TimeSpan.FromSeconds(16),"A heavy query was stopped too late");
-            Check((await Execute($"SELECT (SELECT count(*) FROM {schema}.readings)+(SELECT count(*) FROM {schema}.simulated_history)")) is 59L,"Nothing was changed");
+            Check((await Execute($"SELECT (SELECT count(*) FROM {schema}.readings)+(SELECT count(*) FROM {schema}.device_history_15m)")) is 58L,"Nothing was changed");
             // The database refuses on its own as well.
             await using var reader=new NpgsqlConnection(database);
             await reader.OpenAsync();

@@ -39,7 +39,7 @@ static class AnalysisChecks
         That(all.GetProperty("matchingIncidents").GetInt64()==3 && all.GetProperty("incidents").GetArrayLength()==2,"The count covers incidents beyond the limit");
         That(all.GetProperty("incidents")[1].GetProperty("report").GetString()!.Length<300,"Long reports are shortened");
         var pump=Search("pump 1").GetProperty("incidents");
-        That(pump.GetArrayLength()==2 && pump[0].GetProperty("startedUtc").GetString()!.StartsWith("2026-03-10") && pump[0].GetProperty("source").GetString()=="fictional past incident" &&
+        That(pump.GetArrayLength()==2 && pump[0].GetProperty("startedUtc").GetString()!.StartsWith("2026-03-10") && !pump[0].TryGetProperty("source",out _) &&
             pump[0].GetProperty("reviewNote").GetString()=="The valve was partly closed.","Device filter, order, origin and review note");
         That(Search(from:start.AddHours(8),to:start.AddDays(1)).GetProperty("matchingIncidents").GetInt64()==1 && Search(from:start.AddHours(10),to:start.AddDays(1)).GetProperty("incidents").GetArrayLength()==0,"Period overlap");
         That(!JsonSerializer.Serialize(all).Contains("samples",StringComparison.OrdinalIgnoreCase),"Evidence stays out of the result");

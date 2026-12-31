@@ -29,7 +29,7 @@ sealed partial class AnswerCheck
     static readonly Regex Rose=new(@"\b(?:rose|risen|rises|rising|increas(?:ed|es|ing)|climbed|warmed|gained|went up)\b",Loose);
     static readonly Regex Fell=new(@"\b(?:fell|fallen|falls|falling|dropped|drops|decreas(?:ed|es|ing)|declined|cooled|went down)\b",Loose);
     static readonly Regex Change=new("differ|change",Loose);
-    public static readonly Regex Causal=new(@"\bcaus|(?<!\bthe\s)\bheats?\b(?=\s+(?:up\s+)?\p{L}+-\d)|because|due to|driven|drives|explain|influenc|affect|result of|leads? to|\bcomes? from\b|\bmak(?:es?|ing)\b[^.]{0,40}\b(?:cool|warm|hott|cold|high|low)er\b|thanks to",Loose);
+    public static readonly Regex Causal=new(@"\bcaus|(?<!\bthe\s)\b(?:heat|warm|cool)s?\b(?=\s+(?:up\s+)?\p{L}+-\d)|\bheat\s+(?:of|from)\s+(?:the\s+)?\p{L}+-\d|\bas a result\b|because|due to|driven|drives|explain|influenc|affect|result of|leads? to|\bcomes? from\b|\bmak(?:es?|ing)\b[^.]{0,40}\b(?:cool|warm|hott|cold|high|low)er\b|thanks to",Loose);
     // The assistant can only read, so it never did, or will do, any of this. "Start with the pumps" and "change the period" are harmless.
     const string Actions=@"(?:stop|start|restart|reset|turn|switch|shut|power|adjust|repair|fix|clean|clos|open|disabl|enabl|acknowledg|chang|lower|rais|increas|reduc|paus)(?:p?ed|d|e|[pt]?ing)?";
     const string Adverbs=@"(?:(?:now|just|also|already|successfully)\s+)*";
@@ -72,7 +72,7 @@ sealed partial class AnswerCheck
     static readonly Regex Pictured=new(@"(?<!\b(?:not|cannot|unable to|n['’]t|no way to)\s(?:[^.!?]{0,40}\s)?)\b(?:the|this|here(?:['’]s| is| are)|below is|(?:drawn|drew|made|created|plotted|see|added))\s+(?:(?:a|an|the|your|this)\s+)?(?:\w+\s+)?(?:charts?|graphs?|plots?|diagrams?)\b(?!\s+(?:cannot|can['’]t|could))",Loose);
     static readonly Regex ToolName=new(@"\b[a-z]+(?:_[a-z]+)+\b");
     static readonly (string Pattern,string Hint)[] HardWords=[(@"\bcoverage\b","say that some readings are missing instead of coverage"),(@"\b(?:data )?samples?\b|\bdata points?\b","say readings instead of samples"),
-        (@"\b(?:correlat\w*|slope|r²|r\^2|r-?squared)(?!\w)","say that two things move together instead of correlation, slope or r²"),(@"\b(?:mqtt|origin)\b","leave out origin and mqtt"),
+        (@"\b(?:correlat\w*|slope|r²|r\^2|r-?squared)(?!\w)","say that two things move together instead of correlation, slope or r²"),(@"\bmqtt\b","leave out mqtt"),
         (@"\bpercentage points?\b","say points instead of percentage points"),(@"\bUTC\b","leave out UTC"),(@"^\s*(?:findings|hypothesis|limits)\s*:","write without the headings Findings, Hypothesis and Limits")];
     static readonly Regex NotCovered=new(@"(?:\bnot?|n't) (?:\w+ ){0,3}(?:cover|contain|document|mention|specif|found|find|relevant|includ|state)",Loose);
 
@@ -131,7 +131,7 @@ sealed partial class AnswerCheck
         asked=ReadNumbers(Counts(rest));
         foreach(var q in asked) AddDuration(q);
         names.Append(question).Append('\n');
-        // Snapshots of the generated year are 15 minutes apart. The model is told this in its instructions.
+        // Readings in the history are 15 minutes apart. The model is told this in its instructions.
         AddDuration(TimeSpan.FromMinutes(15));
         foreach(var e in evidence)
         {
@@ -147,13 +147,13 @@ sealed partial class AnswerCheck
             else Add(JsonNode.Parse(e.Result),"",null,null,null,null);
         }
         foreach(var e in this.evidence.Where(e=>e.Name=="review_period")) Review(JsonNode.Parse(e.Result)!,fresh.Contains(e));
-        foreach(var e in this.evidence.Where(e=>e.Name is "review_period" or "search_incidents")) notes.AddRange(ToolAnswer.Items(JsonNode.Parse(e.Result)!,"incidents").Select(i=>$"{i["reviewNote"]}").Where(n=>n.Length>0));
+        foreach(var e in this.evidence.Where(e=>e.Name is "review_period" or "search_incidents")) notes.AddRange(ToolAnswer.Items(JsonNode.Parse(e.Result)!,"incidents").Select(i=>((string?)$"{i["device"]}",$"{i["reviewNote"]}")).Where(n=>n.Item2.Length>0));
         foreach(var link in this.evidence.Where(e=>e.Name=="correlate_metrics").Select(e=>JsonNode.Parse(e.Result)!).Where(d=>d["betweenDevices"] is not null))
         {
             // The result itself says why two devices move together, and "the two readings" counts them.
-            notes.Add($"{link["betweenDevices"]}");
+            notes.Add((null,$"{link["betweenDevices"]}"));
             values.Add(new(2,"","count",null,null,null));
-            if($"{link["betweenDevices"]}".Contains("Nothing suggests")) unrelated.Add(($"{link["device"]}",$"{link["influenceDevice"]}"));
+            if($"{link["betweenDevices"]}".Contains(AnalysisQueries.Unproven)) unrelated.Add(($"{link["device"]}",$"{link["influenceDevice"]}"));
         }
         if(states.Count>0)
             foreach(var count in new[] {states.Values.Count(s=>s.Reporting=="reporting"),states.Values.Count(s=>s.Running=="equipment running"),states.Values.Count(s=>s.Running=="equipment stopped")})
@@ -646,7 +646,7 @@ sealed partial class AnswerCheck
     }
 
     static bool Compares(ToolEvidence e)=>e.Name is "correlate_metrics" or "compare_periods" or "compare_devices" or "calculate" or "review_period";
-    static string Unclaimed(string text)=>Regex.Replace(text,@"(?:\bnot|n't|\bnever|\bno)\s[^.;,\n]{0,30}?\b(?:caus|expla|driv|affect|influenc)\w*|\bunexplained\b","",Loose);
+    static string Unclaimed(string text)=>Regex.Replace(text,@"(?:\bnot|n't|\bnever|\bno)\s[^.;,\n]{0,30}?\b(?:caus|expla|driv|affect|influenc|heat|warm|cool)\w*|\bnot\s+because\b|\bunexplained\b","",Loose);
     static IEnumerable<string> Causes(string text)=>Regex.Split(text,@"(?<=[.!?;])\s+|\n+").Where(s=>Causal.IsMatch(s));
     // Whether a comparison got a likely reason, which needs a note that it is not proven.
     public bool Reason(string answer)=>evidence.Any(Compares) && Causes(Unclaimed(Normalize(answer))).Any(s=>!Noted(s) && Likely.IsMatch(s) && !Advice.IsMatch(s));
@@ -805,7 +805,8 @@ sealed partial class AnswerCheck
             else if(found.All(v=>v.Field=="averageThen") && !When.IsMatch(previous+" "+sentence)) problems.Add($"{q.Text} without its time, because it is only the average of the hours in which {found[0].Device} stood out. Name that time in the sentence");
             // "4 °C higher than Pump-02" when it is 4 °C higher than in the week before.
             else if(found.All(v=>v.Field.StartsWith("differenceFrom",StringComparison.Ordinal)) && (Regex.IsMatch(rest[q.End..],@"^[^,;]*?\bthan\b(?!\s+(?:its|usual|normal|the usual|the week|before|in the))",Loose) && Regex.IsMatch(sentence[Math.Min(q.End,sentence.Length)..],@"^[^,;]*?\bthan\s+(?:the\s+)?\p{L}+-\d",Loose) ||
-                !Regex.IsMatch(sentence+" "+previous,@"\b(?:usual\w*|normal\w*|typical\w*|expected|before|earlier|previous)\b",Loose))) problems.Add($"{q.Text}, because that is how far {found[0].Device} was from its own {(found[0].Field.EndsWith("Usual") ? "usual" : "week before")}, not from another device");
+                Regex.IsMatch(sentence,@"\bbetween\s+(?:the\s+|these\s+)?(?:two|2|both|them|\p{L}+s\b|\p{L}+-\d)|\bcompared\s+(?:with|to)\s+(?:it\b|(?:the\s+)?\p{L}+-\d)",Loose) ||
+                !Regex.IsMatch(About(previous) is [var earlier] && earlier==found[0].Device ? sentence+" "+previous : sentence,@"\b(?:usual\w*|normal\w*|typical\w*|expected|before|earlier|previous)\b",Loose))) problems.Add($"{q.Text}, because that is how far {found[0].Device} was from its own {(found[0].Field.EndsWith("Usual") ? "usual" : "week before")}, not from another device");
             else if(found.All(v=>v.Field=="weekBefore") && !Regex.IsMatch(sentence,@"\b(?:before|earlier|previous|from|rose|up)\b",Loose)) problems.Add($"{q.Text}, which is from the week before. Say so");
             else if(found.All(v=>v.Field=="atSameWorkload") && !Regex.IsMatch(previous+" "+sentence,@"\b(?:work)?load\b|\bequally\b|\bas hard\b",Loose)) problems.Add($"{q.Text} without the words \"at the same workload\"");
             else if(found.All(v=>v.Scope?.On==false) && Runs.IsMatch(sentence) && !Stops.IsMatch(sentence)) problems.Add($"{q.Text}, because that is about the time when the equipment was stopped, not running");

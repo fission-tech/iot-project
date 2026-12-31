@@ -41,7 +41,7 @@ static partial class ToolAnswer
         var notes=new[] {Used(data).Trim(),whole ? "" : "It shows only the values that were asked for, not all.",Missing([(data,"")]).Trim(),Reach(data)}.Where(n=>n.Length>0).ToArray();
         // With a limit, a month without a value had readings but none that matched.
         var empty=data["conditions"] is JsonArray {Count:>0} || data["partly"] is JsonArray {Count:>0} ? "none" : "no reading";
-        var about=$"{(data["measured"] is null ? List(Items(data,"devices").Select(d=>$"{d}")) : Capital(Covered(data)))}, {Regex.Replace(Period(data["window"]),"^(?:in|on) (?!the )","")}. {(Source(data["window"]?["origin"])=="live readings" ? "Live readings" : "Made-up practice data")}.";
+        var about=$"{(data["measured"] is null ? List(Items(data,"devices").Select(d=>$"{d}")) : Capital(Covered(data)))}, {Regex.Replace(Period(data["window"]),"^(?:in|on) (?!the )","")}.";
         if(type=="scatter")
         {
             var (across,up)=(values[0],values[1]);

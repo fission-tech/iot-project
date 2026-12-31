@@ -21,21 +21,9 @@ async function startDataExplorer(){
    const option=new Option(d.id,d.id);option.selected=true;field('peers').add(option);
   }
  }
- field('metric').onchange=async()=>{peers();if(field('origin').value!=='mqtt')await sourceWindow()};
+ field('metric').onchange=peers;
  function recent(){field('to').value=localInput(Date.now());field('from').value=localInput(Date.now()-600000)}
- let windowRequest=0;
- async function sourceWindow(){
-  const request=++windowRequest;
-  if(field('origin').value==='mqtt'){recent();return}
-  try{
-   const {window}=await get('/api/data/seed-window?'+new URLSearchParams({device:field('device').value,metric:field('metric').value,origin:field('origin').value}));
-   if(request!==windowRequest)return;
-   if(!window){field('from').value='';field('to').value='';output.textContent='No generated history for this metric.';return}
-   field('from').value=localInput(window.fromUtc);field('to').value=localInput(window.toUtc);
-  }catch(e){if(request===windowRequest)output.textContent=e.message}
- }
- field('device').onchange=async()=>{metrics();await sourceWindow()};
- field('origin').onchange=sourceWindow;
+ field('device').onchange=metrics;
  metrics();recent();
  field('actions').onclick=async e=>{
   const op=e.target.dataset.query;if(!op)return;
@@ -44,7 +32,7 @@ async function startDataExplorer(){
    if(op==='latest'||op==='history'||op==='summary') {params.set('device',field('device').value);params.set('metric',field('metric').value)}
    if(['history','summary','compare'].includes(op)){
     if(!field('from').value||!field('to').value)throw Error('Select both dates.');
-    params.set('from',new Date(field('from').value).toISOString());params.set('to',new Date(field('to').value).toISOString());params.set('origin',field('origin').value);
+    params.set('from',new Date(field('from').value).toISOString());params.set('to',new Date(field('to').value).toISOString());
    }
    if(op==='compare'){
     const metric=selected()?.metrics.find(m=>m.id===field('metric').value);

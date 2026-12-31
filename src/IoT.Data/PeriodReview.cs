@@ -5,7 +5,7 @@ using Sample=IoT.Data.TelemetryQueries.DeviceObservation;
 namespace IoT.Data;
 
 // What stood out in a period, and how devices compare. Every device is judged against its own past under similar conditions.
-// It works on 15-minute averages and knows nothing about simulated faults.
+// It works on 15-minute averages and knows nothing about injected faults.
 public static class PeriodReview
 {
     // Usual holds the past readings that count as usual, without the period itself and known incidents.
@@ -17,10 +17,12 @@ public static class PeriodReview
     public sealed record Gap(DateTime From,DateTime To,bool OthersReported);
     public sealed record Stop(DateTime From,DateTime To,bool Routine);
     public sealed record Row(string Metric,string Unit,double Average,double? Usual,double? AtSameWorkload=null,double? WeekBefore=null);
-    public sealed record Result(string Device,int CoveragePercent,Row[] Rows,Finding[] Unusual,int More,Gap[] Missing,Stop[] Stops,string[] NotComparable);
+    public sealed record Result(string Device,int CoveragePercent,Row[] Rows,Finding[] Unusual,int More,Gap[] Missing,Stop[] Stops,string[] NotComparable,bool Settling=false);
 
     public static readonly TimeSpan Slot=TimeSpan.FromSeconds(TelemetryQueries.HistoryIntervalSeconds);
     const int MostFindings=4;
+    // With less than this recorded, a period cannot be called normal.
+    public const int LeastCoverage=50;
     static int Slots(double hours)=>(int)Math.Round(hours*3600/TelemetryQueries.HistoryIntervalSeconds);
     static bool Switch(Metric m)=>m.Register is "coil" or "discrete";
     static double? Of(Sample? s,string metric)=>s?.Values.GetValueOrDefault(metric);
@@ -62,6 +64,7 @@ public static class PeriodReview
         var found=new List<(int First,int Last,Reading Reading,bool Whole)>();
         var rows=new List<Row>();
         var unknown=new List<string>();
+        bool settled=true;
         foreach(var m in d.Device.Metrics.Where(m=>!Switch(m)))
         {
             var known=Enumerable.Range(0,slots.Length).Where(i=>Of(slots[i],m.Name) is not null).ToArray();
@@ -69,13 +72,13 @@ public static class PeriodReview
             double Value(int i)=>Of(slots[i],m.Name)!.Value;
             if(m.Name=="Load") { rows.Add(new(m.Name,m.Unit,known.Average(Value),UsualLoad(d.Past,known.Select(Start).ToArray()))); continue; }
             var ranges=known.ToDictionary(i=>i,i=>d.Usual.For(m.Name,UsualRange.At(slots[i]!,outdoor(slots[i]!.Time))).Range);
-            var judged=known.Where(i=>ranges[i] is not null && !(settling[i] && m.Unit=="°C")).ToArray();
+            var judged=known.Where(i=>ranges[i] is not null && !(settling[i] && m.Unit=="°C" && m.Name!="OutdoorTemperature")).ToArray();
             // The usual value belongs to the same moments as the average.
             double? usual=judged.Length>=0.8*known.Length ? judged.Average(i=>ranges[i]!.Median) : null;
             // Without anything usual to compare with, as in the only heatwave of the year, the week before is the next best.
             var before=usual is null ? d.Past.Where(s=>s.Time>=from.AddDays(-7) && s.Time<from).Select(s=>s.Values.GetValueOrDefault(m.Name)).OfType<double>().ToArray() : [];
             rows.Add(new(m.Name,m.Unit,known.Average(Value),usual,WeekBefore:before.Length>=Slots(84) ? before.Average() : null));
-            if(judged.Length<0.5*known.Length) unknown.Add(m.Name);
+            if(judged.Length<0.5*known.Length) { unknown.Add(m.Name); settled&=ranges.Values.Count(r=>r is not null)<0.5*known.Length; }
             var margin=UsualRange.Margin(m.Unit);
             var side=new int[slots.Length];
             foreach(var i in judged) side[i]=Value(i)>ranges[i]!.High+margin ? 1 : Value(i)<ranges[i]!.Low-margin ? -1 : 0;
@@ -129,9 +132,10 @@ public static class PeriodReview
         }
         static double Size(Finding f)=>(f.To-f.From).TotalHours*f.Readings.Max(r=>r.Usual is { } u ? 1+Math.Abs(r.Average-u)/UsualRange.Margin(r.Unit) : 2);
         var kept=findings.OrderByDescending(Size).Take(MostFindings).OrderBy(f=>f.From).ToArray();
-        var gaps=Runs(slots.Length,i=>slots[i] is null,0,2).Select(r=>new Gap(Start(r.First),End(r.Last),Enumerable.Range(r.First,r.Last-r.First+1).Count(others)*2>r.Last-r.First)).ToArray();
+        // A device that is silent alone and a recording that is off are different matters, also when one follows the other.
+        var gaps=new[] {true,false}.SelectMany(alone=>Runs(slots.Length,i=>slots[i] is null && others(i)==alone,0,2).Select(r=>new Gap(Start(r.First),End(r.Last),alone))).ToArray();
         return new(d.Device.Id,100*slots.Count(s=>s is not null)/slots.Length,rows.ToArray(),kept,findings.Count-kept.Length,gaps,
-            stops.Select(s=>new Stop(Start(s.First),End(s.Last),Routine(d.Past,Start(s.First),Start(s.Last)))).ToArray(),unknown.ToArray());
+            stops.Select(s=>new Stop(Start(s.First),End(s.Last),Routine(d.Past,Start(s.First),Start(s.Last)))).ToArray(),unknown.ToArray(),!settled);
     }
 
     // One line per measurement and direction, weighted by how long it lasted.
@@ -214,7 +218,7 @@ public static class PeriodReview
             }
             lines.Add($"{name}: {Order(r=>r.Average)} on average"+(rows.All(r=>r.Row.AtSameWorkload is not null) ? $", at the same workload {Order(r=>r.AtSameWorkload!.Value)}" : "")+".");
         }
-        bool alike=results.All(r=>r.Unusual.Length==0 && !r.Missing.Any(g=>g.OthersReported));
+        bool alike=results.All(r=>r.Unusual.Length==0 && !r.Missing.Any(g=>g.OthersReported) && r.CoveragePercent>=LeastCoverage && r.Stops.All(s=>s.Routine));
         foreach(var group in results.SelectMany(r=>r.Rows.Where(x=>x.WeekBefore is not null).Select(x=>(r.Device,x.Metric,x.Unit,Change:x.Average-x.WeekBefore!.Value))).GroupBy(x=>x.Metric))
         {
             var margin=UsualRange.Margin(group.First().Unit)/2;
@@ -223,7 +227,7 @@ public static class PeriodReview
             lines.Add($"{group.Key} against the week before: {string.Join(", ",group.Select(x=>$"{x.Device} {(Math.Abs(x.Change)<margin ? "about the same" : x.Change>0 ? "higher" : "lower")}"))}"+
                 (same ? ", all by about the same amount" : "")+".");
         }
-        foreach(var r in results) lines.Add($"{r.Device} against its own usual behaviour: {(r.Unusual.Length>0 ? "stood out" : r.Missing.Any(g=>g.OthersReported) ? "readings missing" : r.NotComparable.Length>0 ? "nothing unusual in what can be judged" : "nothing unusual")}.");
+        foreach(var r in results) lines.Add($"{r.Device} against its own usual behaviour: {(r.Unusual.Length>0 ? "stood out" : r.Missing.Any(g=>g.OthersReported) ? "readings missing" : r.CoveragePercent<LeastCoverage ? "too little was recorded to judge" : r.Stops.Any(s=>!s.Routine) ? "stopped at an unusual time" : r.NotComparable.Length>0 ? "nothing unusual in what can be judged" : "nothing unusual")}.");
         if(alike) lines.Add(BehavedAlike);
         return lines.ToArray();
     }

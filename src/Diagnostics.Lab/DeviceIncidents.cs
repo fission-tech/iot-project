@@ -4,7 +4,7 @@ using IoT.Data;
 namespace Diagnostics.Lab;
 
 record IncidentReview(string? Decision,string? Note,bool? ExpectedModelDraft);
-record ReviewedIncident(long Id,string Decision,string Note,string Report,string Origin="live");
+record ReviewedIncident(long Id,string Decision,string Note,string Report);
 record IncidentEvidence(TelemetryQueries.DeviceObservation[] Samples,ReviewedIncident[] PreviousReviews,
     DateTime? ObservedUtc=null,ToolEvidence[]? Tools=null,Dictionary<string,string>? Signals=null,
     Dictionary<string,double>? Thresholds=null,string? Finding=null);
@@ -89,12 +89,12 @@ sealed partial class LabStore
     {
         using var db=Open();
         using var cmd=Command(db,"""
-            SELECT id,decision,note,CASE decision WHEN 'approved' THEN report ELSE '' END,origin FROM device_incidents
+            SELECT id,decision,note,CASE decision WHEN 'approved' THEN report ELSE '' END FROM device_incidents
             WHERE reviewed IS NOT NULL AND device=$p0 AND pattern=$p1 ORDER BY reviewed DESC,id DESC LIMIT 3
             """,device,pattern);
         using var rows=cmd.ExecuteReader();
         var result=new List<ReviewedIncident>();
-        while(rows.Read()) result.Add(new(rows.GetInt64(0),rows.GetString(1),rows.GetString(2),rows.GetString(3),rows.GetString(4)));
+        while(rows.Read()) result.Add(new(rows.GetInt64(0),rows.GetString(1),rows.GetString(2),rows.GetString(3)));
         return result.ToArray();
     }
 
@@ -130,7 +130,7 @@ sealed partial class LabStore
         return cmd.ExecuteScalar() is string json ? ReadEvidence(json).Samples : null;
     }
 
-    // A fictional incident from generated history. Returns false when it was already added, even from a year with another start date.
+    // A past incident of the generated year. Returns false when it was already added, even from a year with another start date.
     public bool AddPastIncident(string device,YearHistory.Report report,DateTime started,DateTime recovered,IncidentEvidence evidence)
     {
         using var db=Open();

@@ -13,15 +13,15 @@ static class AnswerChecks
 
     static readonly ToolEvidence Periods=Tool("compare_periods","""
         {"device":"Motor-01","metric":"Temperature","unit":"°C",
-         "first":{"fromUtc":"2026-01-01T00:00:00Z","toUtc":"2026-02-01T00:00:00Z","source":"generated history","average":39.54,"minimum":30.4,"maximum":51.9,"validSamples":2976,"coveragePercent":100,"loadAverage":54.43},
-         "second":{"fromUtc":"2026-12-22T11:30:00Z","toUtc":"2026-12-22T12:30:00Z","source":"live (mqtt)","average":38.26,"minimum":25.7,"maximum":39.9,"validSamples":65,"coveragePercent":16.39,"loadAverage":49.23},
+         "first":{"fromUtc":"2026-01-01T00:00:00Z","toUtc":"2026-02-01T00:00:00Z","average":39.54,"minimum":30.4,"maximum":51.9,"validSamples":2976,"coveragePercent":100,"loadAverage":54.43},
+         "second":{"fromUtc":"2026-12-22T11:30:00Z","toUtc":"2026-12-22T12:30:00Z","average":38.26,"minimum":25.7,"maximum":39.9,"validSamples":65,"coveragePercent":16.39,"loadAverage":49.23},
          "difference":-1.28,"higher":"first","sameLoad":{"loadFrom":47,"loadTo":51,"firstAverage":36.23,"secondAverage":36.56,"difference":0.324,"higher":"second","firstPeriodPercent":25.91,"secondPeriodPercent":96.92},
          "influence":{"device":"Weather-01","metric":"OutdoorTemperature","unit":"°C","firstAverage":-2.94,"secondAverage":6.43,"difference":9.37,
            "effect":{"unit":"°C","fittedOn":"first","slope":0.6,"correlation":-0.87,"actualDifference":-1.28,"expectedChangeFromInfluence":5.62,"expectedChangeFromLoad":-2.08,"remainingChange":-4.82}},
          "notes":["The second period has only 16.39% coverage."]}
         """);
     static readonly ToolEvidence Pumps=Tool("compare_devices","""
-        {"metric":"Temperature","window":{"fromUtc":"2026-12-22T12:20:00Z","toUtc":"2026-12-22T12:30:00Z","origin":"mqtt"},"results":[
+        {"metric":"Temperature","window":{"fromUtc":"2026-12-22T12:20:00Z","toUtc":"2026-12-22T12:30:00Z"},"results":[
          {"device":"Pump-01","metric":"Temperature","unit":"°C","average":45.21,"minimum":44.1,"maximum":46.4,"validSamples":60},
          {"device":"Pump-02","metric":"Temperature","unit":"°C","average":38.07,"minimum":37.2,"maximum":39.4,"validSamples":58}]}
         """,""" {"devices":["Pump-01","Pump-02"],"metric":"Temperature","minutes":10} """);
@@ -111,7 +111,7 @@ static class AnswerChecks
         Same(ToolAnswer.Lead(Pumps,Now),"Pump-01 had the higher average temperature in the last 10 minutes: 45.2 °C, compared with 38.1 °C for Pump-02.");
         Same(ToolAnswer.Lead(Periods,Now),"Motor-01's temperature was about 1.3 °C lower on average in the last hour than in January 2026: 38.3 °C compared with 39.5 °C. At the same workload it was about 0.3 °C higher. Most readings are missing in the last hour, so this is less certain.");
         That(ToolAnswer.Lead(Status,Now) is null && ToolAnswer.Lead(Pumps with { Error=true },Now) is null,"Only comparisons have an outcome");
-        var devices="""{"metric":"Temperature","window":{"fromUtc":"2026-12-22T11:30:00Z","toUtc":"2026-12-22T12:30:00Z","origin":"mqtt"},"results":[{"device":"Pump-01","metric":"Temperature","unit":"°C","average":A},{"device":"Pump-02","metric":"Temperature","unit":"°C","average":B},{"device":"Motor-01","metric":"Temperature","unit":"°C","average":C}]}""";
+        var devices="""{"metric":"Temperature","window":{"fromUtc":"2026-12-22T11:30:00Z","toUtc":"2026-12-22T12:30:00Z"},"results":[{"device":"Pump-01","metric":"Temperature","unit":"°C","average":A},{"device":"Pump-02","metric":"Temperature","unit":"°C","average":B},{"device":"Motor-01","metric":"Temperature","unit":"°C","average":C}]}""";
         string? Three(string a,string b,string c)=>ToolAnswer.Lead(Tool("compare_devices",devices.Replace(":A}",":"+a+"}").Replace(":B}",":"+b+"}").Replace(":C}",":"+c+"}")),Now);
         Same(Three("40","42","41"),"Pump-02 had the highest average temperature in the last hour: 42 °C, compared with 41 °C for Motor-01 and 40 °C for Pump-01.");
         Same(Three("42.01","42.04","41"),"The average temperature in the last hour was 42 °C for Pump-02, 42 °C for Pump-01 and 41 °C for Motor-01.");
@@ -123,7 +123,7 @@ static class AnswerChecks
         Same(Two("50","46.5"),"Tank-01's level was about 3.5 points lower on average from 1 to 19 December 2026 than in November 2026: 46.5% compared with 50%.");
         Same(Two("50","50.02"),"Tank-01's level was about the same on average from 1 to 19 December 2026 as in November 2026: 50%.");
         Same(Two("39.54","36.78"),"Tank-01's level was about 2.8 points lower on average from 1 to 19 December 2026 than in November 2026: 36.8% compared with 39.5%.");
-        Same(ToolAnswer.Lead(Tool("compare_periods",periods.Replace("2026-12-01T00:00:00Z","2026-11-01T00:00:00Z").Replace("2026-12-20T00:00:00Z","2026-12-01T00:00:00Z").Replace(":A}",":40,\"source\":\"generated history\"}").Replace(":B}",":42,\"source\":\"live data\"}")),Now),"Tank-01's level averaged 42% in the live readings and 40% in the generated practice data in November 2026.");
+        Same(ToolAnswer.Lead(Tool("compare_periods",periods.Replace("2026-12-01T00:00:00Z","2026-11-01T00:00:00Z").Replace("2026-12-20T00:00:00Z","2026-12-01T00:00:00Z").Replace(":A}",":40}").Replace(":B}",":42}")),Now),"Tank-01's level averaged 42% in November 2026.");
         Same(Two("null","46.5"),"Tank-01's level averaged 46.5% from 1 to 19 December 2026. There are no readings in November 2026, so I cannot compare the two periods.");
         Same(Two("null","null"),"There are no readings of Tank-01's level in November 2026 or from 1 to 19 December 2026.");
         string When(string from,string to,bool answering=true)=>ToolAnswer.Period(System.Text.Json.Nodes.JsonNode.Parse($$"""{"fromUtc":"{{from}}","toUtc":"{{to}}"}"""),answering ? Now : null);
@@ -147,16 +147,16 @@ static class AnswerChecks
         foreach(var kept in new[] {"Pump-02 stayed at exactly 38.8 °C for the whole hour. That often means a sensor is stuck.","Pump-01 was at 43.7 °C and Pump-02 was stuck at 38.8 °C.","Pump-01 was at 43.7 °C and Motor-01 at 38.8 °C.","Pump-01 reached 50 °C. It is warm.","Pump-02 is probably stuck at 38.8 °C.","It is 38.8 °C because of the weather.","Both are fine.","Pump-01 and Pump-02 both look fine.","Pump-01 was hotter than Pump-02 on average, but Pump-02 had the higher temperature."}) Same(ToolAnswer.WithoutRepeats(kept,said),kept);
         Same(ToolAnswer.WithoutRepeats(said[0],[]),said[0]);
 
-        var window="\"window\":{\"fromUtc\":\"2026-12-22T11:30:00Z\",\"toUtc\":\"2026-12-22T12:30:00Z\",\"origin\":\"mqtt\"}";
+        var window="\"window\":{\"fromUtc\":\"2026-12-22T11:30:00Z\",\"toUtc\":\"2026-12-22T12:30:00Z\"}";
         ToolEvidence[] all=[Pumps,Periods,Status,Documents,Incidents,Inventory,
             Tool("get_latest_readings","""{"readings":[{"device":"Weather-01","metric":"OutdoorTemperature","unit":"°C","value":6.4,"time":"2026-12-22T12:29:00Z","quality":"Good","stale":false}]}"""),
             Tool("get_latest_readings","""{"readings":[{"device":"Pump-01","metric":"RPM","unit":"rpm","value":null,"time":null,"quality":"Bad","stale":true},{"device":"Pump-01","metric":"InletPressure","unit":"bar","value":1.234,"time":"2026-12-22T09:00:00Z","quality":"Good","stale":true},{"device":"Pump-01","metric":"Running","unit":"boolean","value":1,"time":"2026-12-22T12:29:00Z","quality":"Good","stale":false}]}""","""{"device":"Pump-01"}"""),
             Tool("get_metric_summary","{\"device\":\"Pump-01\",\"metric\":\"Flow\",\"unit\":\"L/min\",\"average\":61.999,\"minimum\":61.8,\"maximum\":62.2,\"validSamples\":362,\"coveragePercent\":50,"+window+"}"),
             Tool("get_metric_summary","{\"device\":\"Pump-01\",\"metric\":\"Level\",\"unit\":\"%\",\"average\":null,\"minimum\":null,\"maximum\":null,\"validSamples\":0,\"coveragePercent\":0,"+window+"}","""{"minutes":60}"""),
             Tool("get_metric_history","{\"device\":\"Pump-01\",\"metric\":\"Flow\",\"unit\":\"L/min\","+window+",\"observations\":[{\"time\":\"2026-12-22T12:29:00Z\",\"value\":62.1,\"quality\":\"Good\"}]}"),
-            Tool("get_trend","{\"device\":\"Motor-01\",\"metric\":\"Vibration\",\"unit\":\"mm/s\",\"bucket\":\"week\",\"source\":\"generated history\",\"slopePerDay\":0.0002,\"rSquared\":0.0004,"+window+",\"points\":[{\"start\":\"2026-12-01\",\"average\":2.09},{\"start\":\"2026-12-08\",\"average\":null},{\"start\":\"2026-12-15\",\"average\":2.08}]}"),
-            Tool("get_trend","{\"device\":\"Pump-01\",\"metric\":\"Flow\",\"unit\":\"L/min\",\"bucket\":\"day\",\"source\":\"generated history\",\"slopePerDay\":-0.5,\"rSquared\":0.8,"+window+",\"points\":[{\"start\":\"2026-12-01\",\"average\":62},{\"start\":\"2026-12-02\",\"average\":55}]}","""{"days":30}"""),
-            Tool("correlate_metrics","{\"device\":\"Pump-01\",\"metric\":\"Temperature\",\"influenceDevice\":\"Weather-01\",\"influenceMetric\":\"OutdoorTemperature\",\"source\":\"generated history\",\"alignedSamples\":34880,\"correlation\":0.828,\"slope\":0.685,\"withLoadConstant\":{\"correlation\":0.972,\"slope\":0.586},"+window+"}")];
+            Tool("get_trend","{\"device\":\"Motor-01\",\"metric\":\"Vibration\",\"unit\":\"mm/s\",\"bucket\":\"week\",\"slopePerDay\":0.0002,\"rSquared\":0.0004,"+window+",\"points\":[{\"start\":\"2026-12-01\",\"average\":2.09},{\"start\":\"2026-12-08\",\"average\":null},{\"start\":\"2026-12-15\",\"average\":2.08}]}"),
+            Tool("get_trend","{\"device\":\"Pump-01\",\"metric\":\"Flow\",\"unit\":\"L/min\",\"bucket\":\"day\",\"slopePerDay\":-0.5,\"rSquared\":0.8,"+window+",\"points\":[{\"start\":\"2026-12-01\",\"average\":62},{\"start\":\"2026-12-02\",\"average\":55}]}","""{"days":30}"""),
+            Tool("correlate_metrics","{\"device\":\"Pump-01\",\"metric\":\"Temperature\",\"influenceDevice\":\"Weather-01\",\"influenceMetric\":\"OutdoorTemperature\",\"alignedSamples\":34880,\"correlation\":0.828,\"slope\":0.685,\"withLoadConstant\":{\"correlation\":0.972,\"slope\":0.586},"+window+"}")];
         var plain=ToolAnswer.Plain(all,Now);
         var how=ToolAnswer.How(all);
         foreach(var text in new[] {
@@ -165,13 +165,13 @@ static class AnswerChecks
             "Motor-01's vibration shows no steady rise or fall","The average per week was between 2.08 mm/s and 2.09 mm/s.","Pump-01's flow fell","went from 62 L/min to 55 L/min.",
             "Pump-01's temperature closely follows the outdoor temperature: when one goes up, the other usually goes up too.","3 of 4 devices are sending readings. Motor-01 is not. Running: Pump-01. Stopped: Pump-02. I cannot tell whether Motor-01 is running.",
             "I found 2 incidents:\n- Pump-01, 12 August 2026: a problem, still open","The best place to look is the Motor manual, section 4.2 Temperature limits, page 7."}) That(plain.Contains(text),"Main result lacks: "+text+"\n"+plain);
-        foreach(var text in new[] {"I compared the devices between ","(live readings):\n- Pump-01, temperature: average 45.2 °C, lowest 44.1 °C, highest 46.4 °C, from 60 readings",
-            "- In January 2026 (generated practice data): average 39.5 °C","(83.6% missing)","- At the same workload: 36.2 °C, then 36.6 °C","The outdoor temperature: -2.94 °C, then 6.43 °C. By itself this would make the reading about 5.62 °C higher",
+        foreach(var text in new[] {"I compared the devices between ",":\n- Pump-01, temperature: average 45.2 °C, lowest 44.1 °C, highest 46.4 °C, from 60 readings",
+            "- In January 2026: average 39.5 °C","(83.6% missing)","- At the same workload: 36.2 °C, then 36.6 °C","The outdoor temperature: -2.94 °C, then 6.43 °C. By itself this would make the reading about 5.62 °C higher",
             "from 0 (not at all) to 1 (exactly): 0.83","- 8 December 2026: no value","- Motor manual, section 4.2 Temperature limits, page 7"}) That(how.Contains(text),"Explanation lacks: "+text+"\n"+how);
         foreach(var text in new[] {plain,how})
             That(!System.Text.RegularExpressions.Regex.IsMatch(text,@"[a-z]_[a-z]|\dT\d|\bUTC\b|coverage|unavailable|\bsamples?\b|mqtt|origin|slope|[{}""]|r²|rSquared| ,|  "),"Hard words in: "+text);
         // Trends: unknown is not steady, and the direction must agree with the figures shown.
-        string Trend(string slope,string fit,string a,string b)=>ToolAnswer.Plain([Tool("get_trend","{\"device\":\"Pump-02\",\"metric\":\"Temperature\",\"unit\":\"°C\",\"bucket\":\"day\",\"source\":\"live data\",\"slopePerDay\":"+slope+",\"rSquared\":"+fit+","+window+",\"points\":[{\"start\":\"2026-12-01\",\"average\":"+a+"},{\"start\":\"2026-12-02\",\"average\":"+b+"}]}")],Now);
+        string Trend(string slope,string fit,string a,string b)=>ToolAnswer.Plain([Tool("get_trend","{\"device\":\"Pump-02\",\"metric\":\"Temperature\",\"unit\":\"°C\",\"bucket\":\"day\",\"slopePerDay\":"+slope+",\"rSquared\":"+fit+","+window+",\"points\":[{\"start\":\"2026-12-01\",\"average\":"+a+"},{\"start\":\"2026-12-02\",\"average\":"+b+"}]}")],Now);
         Same(Trend("null","null","38","40"),"There are too few readings to tell whether Pump-02's temperature rose or fell in the last hour. The average per day was between 38 °C and 40 °C.");
         Same(Trend("0","1","38.8","38.8"),"Pump-02's temperature stayed about the same in the last hour: 38.8 °C.");
         Same(Trend("-0.1","0.12","38.8","39.4"),"Pump-02's temperature shows no steady rise or fall in the last hour. The average per day was between 38.8 °C and 39.4 °C.");
@@ -181,23 +181,14 @@ static class AnswerChecks
         string Summary(string metric,string unit,string average,string coverage)=>ToolAnswer.Plain([Tool("get_metric_summary","{\"device\":\"Pump-01\",\"metric\":\""+metric+"\",\"unit\":\""+unit+"\",\"average\":"+average+",\"minimum\":0,\"maximum\":50,\"coveragePercent\":"+coverage+","+window+"}")],Now);
         Same(Summary("Temperature","°C","43","0.4"),"Pump-01's temperature averaged 43 °C in the last hour. It was between 0 °C and 50 °C. Most readings are missing, so this is less certain.");
         Same(Summary("Running","boolean","0.97","100"),"Pump-01 was running about 97% of the time in the last hour.");
-        // Made-up data is named below every answer. Live data needs no line.
-        Same(ToolAnswer.Practice([Periods],Now),"The readings in January 2026 are made-up practice data, not live readings.");
-        Same(ToolAnswer.Practice([Pumps,Status],Now),"");
-        Same(ToolAnswer.Practice([Tool("compare_devices",Pumps.Result.Replace("mqtt","history"))],Now),"The readings used here are made-up practice data, not live readings.");
-        // Live readings must never be called made up.
-        ToolEvidence One(string origin,string average,string from="2026-12-22T11:30:00Z")=>Tool("get_metric_summary","{\"device\":\"Pump-01\",\"metric\":\"Temperature\",\"unit\":\"°C\",\"average\":"+average+",\"minimum\":40,\"maximum\":50,\"coveragePercent\":100,\"window\":{\"fromUtc\":\""+from+"\",\"toUtc\":\"2026-12-22T12:30:00Z\",\"origin\":\""+origin+"\"}}","{\"origin\":\""+origin+"\"}");
-        Same(ToolAnswer.Plain([One("history","null"),One("mqtt","43.7")],Now),"Pump-01's temperature averaged 43.7 °C in the last hour. It was between 40 °C and 50 °C.");
-        Same(ToolAnswer.Practice([One("history","43.5","2026-11-22T12:30:00Z"),One("mqtt","43.7")],Now),"Some of the readings in the last 30 days are made-up practice data. The newest ones are live.");
-        Same(ToolAnswer.Practice([Tool("compare_periods",periods.Replace(":A}",":null,\"source\":\"generated history\"}").Replace(":B}",":43,\"source\":\"live data\"}"))],Now),"");
-        Same(ToolAnswer.Practice([Tool("compare_periods",periods.Replace("2026-11-30T23:59:59Z","2026-12-01T00:00:00Z").Replace(":A}",":43,\"source\":\"generated history\"}").Replace(":B}",":42,\"source\":\"live data\"}"))],Now),"The readings in November 2026 are made-up practice data, not live readings.");
+        // A lookup without readings adds nothing to an answer that has some.
+        ToolEvidence One(string average)=>Tool("get_metric_summary","{\"device\":\"Pump-01\",\"metric\":\"Temperature\",\"unit\":\"°C\",\"average\":"+average+",\"minimum\":40,\"maximum\":50,\"coveragePercent\":100,"+window+"}");
+        Same(ToolAnswer.Plain([One("null"),One("43.7")],Now),"Pump-01's temperature averaged 43.7 °C in the last hour. It was between 40 °C and 50 °C.");
         That(new AnswerCheck("",[Pumps],Now).Reason("Its load may explain this.") && !new AnswerCheck("",[Pumps],Now).Reason("If you see it again, check what might affect it."),"Advice is not an explanation");
         That(ToolAnswer.Quoted("It is warmer than 39.5 °C in January.",Periods) && ToolAnswer.Quoted("It is warmer than 40 °C in January.",Periods) && !ToolAnswer.Quoted("It is 71.2 °C now.",Periods),"An answer that uses an earlier figure");
         Same(ToolAnswer.Lead(Tool("compare_periods",periods.Replace(":A}",":null}").Replace(":B}",":43,\"coveragePercent\":3}")),Now),"Tank-01's level averaged 43% from 1 to 19 December 2026. Most readings are missing, so this is less certain. There are no readings in November 2026, so I cannot compare the two periods.");
         Same(ToolAnswer.Lead(Tool("compare_devices",devices.Replace("Temperature","Running").Replace("°C","boolean").Replace(":A}",":1}").Replace(":B}",":0.5}").Replace(":C}",":null}")),Now),"In the last hour, Pump-01 was running 100% of the time and Pump-02 was running 50% of the time. There are no running state readings for Motor-01 in the last hour.");
-        string Reports(params string[] sources)=>"{\"incidents\":["+string.Join(',',sources.Select((s,i)=>"{\"id\":"+i+",\"device\":\"Pump-01\",\"pattern\":\"Outlet restriction\",\"startedUtc\":\"2026-08-1"+(i+2)+"T07:00:00Z\",\"recoveredUtc\":\"2026-08-19T07:00:00Z\",\"state\":\"closed without recovery: trigger off\",\"decision\":\"rejected\",\"source\":\""+s+"\"}"))+"]}";
-        Same(ToolAnswer.Practice([Tool("search_incidents",Reports("fictional past incident","live"))],Now),"The incident of 12 August 2026 is a made-up example.");
-        Same(ToolAnswer.Plain([Tool("search_incidents",Reports("fictional past incident"))],Now),"I found 1 incident:\n- Pump-01, 12 August 2026: outlet restriction, closed without recovery. A person marked this report as wrong\n\nThis incident is a made-up example.");
+        Same(ToolAnswer.Plain([Tool("search_incidents","{\"incidents\":[{\"id\":0,\"device\":\"Pump-01\",\"pattern\":\"Outlet restriction\",\"startedUtc\":\"2026-08-12T07:00:00Z\",\"recoveredUtc\":\"2026-08-19T07:00:00Z\",\"state\":\"closed without recovery: trigger off\",\"decision\":\"rejected\"}]}")],Now),"I found 1 incident:\n- Pump-01, 12 August 2026: outlet restriction, closed without recovery. A person marked this report as wrong");
         // The model reads single times in the user's zone and learns what is already on the screen. Periods stay as they are.
         var sent=System.Text.Json.Nodes.JsonNode.Parse(ToolAnswer.ForModel(Status.Result,"Said."))!;
         That(DateTimeOffset.Parse(sent["observedUtc"]!.ToString())==DateTimeOffset.Parse("2026-12-22T12:29:58Z") && DateTimeOffset.Parse(sent["observedUtc"]!.ToString()).Offset==TimeZoneInfo.Local.GetUtcOffset(Now) && sent["alreadyShown"]!.ToString()=="Said.","Local times for the model");
@@ -338,7 +329,7 @@ static class AnswerChecks
 
         // Queries written by the model. Each number belongs to a device, month, weekday, hour or condition and must be quoted for that one.
         ToolEvidence Calculated(string columns,string rows,string conditions="",string[]? devices=null,string metric="Temperature",string note="",string sql="SELECT …",string partly="",double coverage=100,string to="2026-02-01",string measured="",int[]? limited=null)=>Tool("calculate",new System.Text.Json.Nodes.JsonObject {
-            ["window"]=JsonNode("{\"fromUtc\":\"2026-01-01T00:00:00Z\",\"toUtc\":\""+to+"T00:00:00Z\",\"origin\":\"history\"}"),["devices"]=JsonNode(JsonSerializer.Serialize(devices ?? ["Pump-01"])),["metrics"]=JsonNode(JsonSerializer.Serialize(new[] {metric})),
+            ["window"]=JsonNode("{\"fromUtc\":\"2026-01-01T00:00:00Z\",\"toUtc\":\""+to+"T00:00:00Z\"}"),["devices"]=JsonNode(JsonSerializer.Serialize(devices ?? ["Pump-01"])),["metrics"]=JsonNode(JsonSerializer.Serialize(new[] {metric})),
             ["columns"]=new System.Text.Json.Nodes.JsonArray(columns.Split(',').Select(c=>c.Split('|')).Select(c=>(System.Text.Json.Nodes.JsonNode)new System.Text.Json.Nodes.JsonObject {["name"]=c[0],["unit"]=c.Length>1 ? c[1] : null,["device"]=c.Length>2 ? c[2] : null}).ToArray()),["rows"]=JsonNode("["+rows+"]"),
             ["conditions"]=conditions=="" ? null : new System.Text.Json.Nodes.JsonArray(conditions.Split(';').Select(c=>c.Split(' ')).Select(c=>(System.Text.Json.Nodes.JsonNode)new System.Text.Json.Nodes.JsonObject {["column"]=c[0],["operator"]=c[1],["value"]=double.Parse(c[2],System.Globalization.CultureInfo.InvariantCulture),["unit"]=c[3],["for"]=c.Length>4 && c[4]!="-" ? c[4] : null,["average"]=c.Length>5}).ToArray()),["measured"]=measured=="" ? null : JsonNode(measured),
             ["months"]=limited is null ? null : JsonNode(JsonSerializer.Serialize(limited)),["partly"]=partly=="" ? null : new System.Text.Json.Nodes.JsonArray(partly),["coveragePercent"]=coverage,["note"]=note=="" ? null : note}.ToJsonString(),JsonSerializer.Serialize(new {sql}));
@@ -480,7 +471,7 @@ static class AnswerChecks
         string Lines(ToolAnswer.Chart c)=>string.Join(" / ",c.Series.Select(s=>s.Name+":"+(s.Values is { } v ? string.Join(',',v.Select(x=>x is { } n ? FormattableString.Invariant($"{n}") : "-")) : string.Join(',',s.Points!.Select(p=>FormattableString.Invariant($"{p.X};{p.Y};{p.Label}"))))));
         static void Same(string? actual,string expected)=>That(actual==expected,$"Expected: {expected}\nActual:   {actual}");
         var lines=Picture(Chart(Calculated("month,device,average_load|%","[\"2026-03-01\",\"Pump-02\",48],[\"2026-01-01\",\"Pump-02\",50],[\"2026-01-01\",\"Motor-01\",55],[\"2026-03-01\",\"Motor-01\",57]",devices:["Motor-01","Pump-02"],metric:"Load",to:"2026-03-31"),"""{"type":"line","x":0,"split":1,"values":[2]}"""));
-        Same(lines.Title+"|"+lines.About+"|"+lines.YUnit,"Average load per month|Motor-01 and Pump-02, from 1 January to 30 March 2026. Made-up practice data.|%");
+        Same(lines.Title+"|"+lines.About+"|"+lines.YUnit,"Average load per month|Motor-01 and Pump-02, from 1 January to 30 March 2026.|%");
         Same(string.Join(',',lines.Labels!)+"|"+Lines(lines)+"|"+lines.Empty,"January 2026,February 2026,March 2026|Motor-01:55,-,57 / Pump-02:50,-,48|no reading");
         var above=Picture(Chart(Calculated("month,hours_above_50|hours","[\"2026-03-01\",12.5],[\"2026-02-01\",3]","temperature > 50 °C",devices:["Motor-01"],to:"2026-03-31"),"""{"type":"bar","x":0,"split":null,"values":[1]}"""));
         Same(Lines(above)+"|"+above.Empty+"|"+string.Join(' ',above.Notes),":-,3,12.5|none|It looks at readings with temperature above 50 °C.");
@@ -536,16 +527,16 @@ static class AnswerChecks
         // Counts and years are not months.
         Says(Calculated("year,stops_in_month","[2026,5]"),"- 2026 – stops in month: 5");
         void Says(ToolEvidence evidence,params string[] parts) { var text=ToolAnswer.Plain([evidence],Now);foreach(var part in parts) That(text.Contains(part),part+" missing in: "+text); }
-        Says(hot,"This is what the temperature of Pump-01 shows in January 2026. It looks at readings with temperature above 45 °C.\n- Hours above 45: 116.5\n","made-up practice data");
+        Says(hot,"This is what the temperature of Pump-01 shows in January 2026. It looks at readings with temperature above 45 °C.\n- Hours above 45: 116.5");
         Says(months,"- July 2026 – average temperature: 52.5 °C\n- August 2026 – average temperature: 50.5 °C");
         Says(busy,"It looks at readings with load above 70%.\n- Average temperature: 55.7 °C");
         Says(litres,"- Litres: 2,768,208");
         Says(hours,"- 6 PM – average temperature: 52.8 °C");
         Says(ranked,"the temperature of Pump-01 and Pump-02","- Pump-02 – average temperature: 47.5 °C");
         Says(Calculated("average_temperature|°C","[30]",partly:"*"),"It uses only some of the readings.");
-        Says(Calculated("hours_above_90|hours","[null]","temperature > 90 °C",note:zero),"That did not happen in January 2026, going by the temperature of Pump-01. It looks at readings with temperature above 90 °C.","made-up practice data");
+        Says(Calculated("hours_above_90|hours","[null]","temperature > 90 °C",note:zero),"That did not happen in January 2026, going by the temperature of Pump-01. It looks at readings with temperature above 90 °C.");
         Says(Calculated("hours_in_march|hours","[null]",note:"Nothing matched. There may be no readings on the dates in the query, so this is unknown, not 0."),"so I do not know");
-        That(ToolAnswer.How([hours])=="I let the database calculate this from the temperature of Pump-01 in January 2026 (generated practice data).\n- 6 PM – average temperature: 52.8 °C",ToolAnswer.How([hours]));
+        That(ToolAnswer.How([hours])=="I let the database calculate this from the temperature of Pump-01 in January 2026.\n- 6 PM – average temperature: 52.8 °C",ToolAnswer.How([hours]));
         That(ToolAnswer.Leads([hot],Now).Length==0,"The model explains a calculation itself");
         // A clock time without a zone is the user's own.
         if(local.Hour!=11 || local.Minute!=30) Hidden("At 11:30 it was cooler.",Periods);

@@ -230,7 +230,7 @@ static class IncidentChecks
         That(YearHistory.Faults(start.AddDays(1)).Where(f=>f.Report is not null).All(f=>
             !store.AddPastIncident(f.Device,f.Report!,f.Start,f.End,new([],[],Signals:rule.Signals))),"A year with another start date does not repeat past incidents");
         var past=store.IncidentReviews("Pump-01",rule.Pattern);
-        That(past is [{ Decision:"corrected",Report:"",Origin:"generated" },{ Decision:"approved" }],"Past reviews reach later investigations");
+        That(past is [{ Decision:"corrected",Report:"" },{ Decision:"approved" }],"Past reviews reach later investigations");
         That(store.Incidents().All(i=>i is { Origin:"generated",ModelDraft:false,RecoveredUtc:not null }),"Past incidents are labelled");
 
         var time=new DateTime(2026,12,1,0,0,0,DateTimeKind.Utc);

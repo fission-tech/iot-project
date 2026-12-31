@@ -1,4 +1,4 @@
-# Creates and removes an isolated test schema. Never changes live readings.
+# Creates and removes an isolated test schema and a test database. Never changes the lab's own readings.
 $ErrorActionPreference='Stop'
 $repo=Split-Path $PSScriptRoot -Parent
 $previousAdmin=$env:TELEMETRY_TEST_ADMIN
@@ -15,6 +15,10 @@ try {
     if($LASTEXITCODE) { throw 'Test build failed.' }
     & dotnet "$repo/logs/m2-checks/IoT.Checks.dll" --telemetry-only
     if($LASTEXITCODE) { throw 'Telemetry checks failed.' }
+    & dotnet build "$repo/tests/Diagnostics.Checks" -o "$repo/logs/h2-checks" -p:UseAppHost=false --nologo -v quiet
+    if($LASTEXITCODE) { throw 'Test build failed.' }
+    & dotnet "$repo/logs/h2-checks/Diagnostics.Checks.dll" --history
+    if($LASTEXITCODE) { throw 'History checks failed.' }
 } finally {
     $env:TELEMETRY_TEST_ADMIN=$previousAdmin
     $env:TELEMETRY_TEST_READER=$previousReader

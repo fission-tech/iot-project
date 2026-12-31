@@ -19,12 +19,12 @@ public sealed class CalculationTools(CalculationQueries data,TelemetryQueries so
         Two pumps per day, chart line: SELECT date_trunc('day',time) AS day, device, avg(temperature) AS average_temperature FROM readings GROUP BY 1,2 ORDER BY 1
         On/off metrics such as running are 1 or 0. Litres from a flow in L/min: sum(flow*hours*60) AS litres.
         """)]
-    public Task<string> Calculate(string sql,string[] devices,string[] metrics,string fromUtc,CancellationToken ct,string? toUtc=null,string? origin=null,string? chart=null)=>
+    public Task<string> Calculate(string sql,string[] devices,string[] metrics,string fromUtc,CancellationToken ct,string? toUtc=null,string? chart=null)=>
         TelemetryTools.Read(async()=>
         {
             var now=TelemetryTools.Now();
             var (from,to)=TelemetryQueries.Dates(fromUtc,string.IsNullOrWhiteSpace(toUtc) ? null : toUtc);
             var end=TelemetryTools.Until(to,now);
-            return await data.Run(sql,devices,metrics,await source.Choose(from!,end.ToString("O"),string.IsNullOrWhiteSpace(origin) ? null : origin,now,ct),ct,chart);
+            return await data.Run(sql,devices,metrics,await source.Choose(from!,end.ToString("O"),now,ct),ct,chart);
         });
 }
